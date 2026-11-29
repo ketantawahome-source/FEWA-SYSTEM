@@ -159,6 +159,7 @@
     async function loadStudent(id) {
         state.statement = await call('GET', '/student/' + encodeURIComponent(id));
         state.student = state.statement.student;
+        state.discounts = await call('GET', '/discounts/' + encodeURIComponent(id)).catch(() => []);   // Fee Setup > Discount Amounts
         return state.statement;
     }
 
@@ -313,7 +314,20 @@
                 ${termField()}
                 <div class="form-group"><label>Amount (KES) *</label><input name="amount" type="number" min="0.01" step="0.01" required></div>
                 ${mayEdit() ? `<div class="form-group"><label>Type</label><select name="kind"><option value="charge">Charge (student owes more)</option><option value="waiver">Waiver / bursary (student owes less)</option></select></div>` : ''}
-            </div><div class="action-bar"><button type="submit" class="btn-submit">Add</button></div></form>` : ''}`;
+            </div><div class="action-bar"><button type="submit" class="btn-submit">Add</button></div></form>` : ''}
+            ${discountsHtml()}`;
+    }
+
+    // Discounts of Fee Setup that fit this student: staff give them one by one (it becomes a waiver on the statement)
+    function discountsHtml() {
+        const list = state.discounts || [];
+        if (!list.length) return '';
+        return `<div class="report-subtitle">Discounts Available (from Fee Setup)</div>
+            <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Discount</th><th>Fee</th><th>Semester</th><th class="fin-num">Charged</th><th class="fin-num">Takes off</th><th></th></tr></thead><tbody>
+            ${list.map(d => `<tr><td>${esc(d.discountType)} <small>(${d.calculatedAs === 'PERCENT' ? d.value + '%' : kes(d.value)})</small></td><td>${esc(d.feeType || 'All fees')}</td><td>${esc(d.term)}</td>
+                <td class="fin-num">${kes(d.base)}</td><td class="fin-num">${kes(d.amount)}</td><td class="fin-row-actions">${d.given ? '<small>Given</small>'
+                : mayEdit() ? `<button type="button" class="btn-small" data-act="give-discount" data-id="${esc(d.id)}">Give</button>` : ''}</td></tr>`).join('')}
+            </tbody></table></div>`;
     }
 
     async function submitCharge(form) {
@@ -550,6 +564,16 @@
             } catch (err) { fail(err); }
         },
         'print-statement': printStatement,
+        'give-discount': async el => {
+            const d = (state.discounts || []).find(x => x.id === el.dataset.id);
+            if (!d || !await fewaConfirm(`Give ${state.student.name} the discount "${d.discountType}" on ${d.feeType || 'all fees'} (${d.term})?\n\nIt takes ${kes(d.amount)} off what the student owes. It can be reversed later.`)) return;
+            try {
+                await call('POST', '/charge', { studentId: state.student.id, description: d.description, term: d.term, amount: -d.amount });
+                showToast('Discount given.');
+                await loadStudent(state.student.id);
+                document.getElementById('finStatement').innerHTML = statementHtml();
+            } catch (err) { fail(err); }
+        },
         'export-payments': () => download('FEWA-payments', [['Receipt', 'Date', 'AdmNo', 'Student', 'Method', 'Reference', 'Amount', 'Received by', 'Reversed'],
             ...state.register.map(p => [p.receiptNo, p.paidOn, p.admNo, p.studentName, METHOD_NAME[p.method] || p.method, p.reference, p.amount, p.createdBy, p.voided ? 'YES' : ''])]),
         'export-balances': () => download('FEWA-balances', [['AdmNo', 'Student', 'Course', 'Charged', 'Paid', 'Balance'],

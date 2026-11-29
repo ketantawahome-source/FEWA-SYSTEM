@@ -127,6 +127,7 @@
                 // What the college has charged and received (finance.mjs: the student's own statement only); null = not available
         let feeStatement = null;
         let feePayDetails = {};
+        let feePayMethods = [];  // Fee Setup > School Payment Methods of the student's school
         const money = n => 'KES ' + Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: Number(n) % 1 ? 2 : 0, maximumFractionDigits: 2 });
         const shortDate = iso => iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '';
         const METHOD_NAMES = { MPESA: 'M-Pesa', BANK: 'Bank', CASH: 'Cash', CHEQUE: 'Cheque' };
@@ -157,8 +158,16 @@
         function payHow() {
             const d = feePayDetails || {};
             const parts = [];
+            // The school's payment methods from Fee Setup first (paybill / till, or bank account); the older single details when there are none
+            for (const m of feePayMethods) {
+                const account = /adm/i.test(m.accountFormat) || !m.accountFormat ? student.admNo : m.accountFormat;
+                if (m.payNumber) parts.push(`${escapeHtml(m.method || 'M-Pesa')} Paybill / Till <b>${escapeHtml(m.payNumber)}</b>, account <b>${escapeHtml(account)}</b>`);
+                else parts.push(`${escapeHtml(m.bankName || m.method || 'Bank')}${m.branch ? ' ' + escapeHtml(m.branch) : ''}, account name ${escapeHtml(m.accountName || '')}, account no. <b>${escapeHtml(m.accountNumber)}</b>`);
+            }
+            if (!parts.length) {
             if (d.mpesaPaybill) parts.push(`M-Pesa Paybill / Till <b>${escapeHtml(d.mpesaPaybill)}</b>, account <b>${escapeHtml(d.mpesaAccount || student.admNo)}</b>`);
             if (d.bankAccountNo) parts.push(`${escapeHtml(d.bankName || 'Bank')}${d.bankBranch ? ' ' + escapeHtml(d.bankBranch) : ''}, account name ${escapeHtml(d.bankAccountName || '')}, account no. <b>${escapeHtml(d.bankAccountNo)}</b>`);
+            }
             return parts.length ? `<div class="report-subtitle">How to Pay</div><p>${parts.join('<br>')}</p><p><small>Quote your AdmNo <b>${escapeHtml(student.admNo)}</b> as the reference. Payments appear here once the accounts office has recorded them.</small></p>` : '';
         }
         let documentFiles = [];
@@ -791,6 +800,7 @@
                 feeStatement = await api('GET', '/finance/my-statement').catch(() => null);
                 regState = await api('GET', '/my-registration').catch(err => ({ open: false, reason: err.message }));
                 feePayDetails = settings.find(s => s.key === 'paymentDetails') || {};
+                feePayMethods = await api('GET', '/finance/my-pay-details').catch(() => []);
                 render();
                 renderRegistration();
         }
