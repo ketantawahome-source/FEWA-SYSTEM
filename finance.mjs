@@ -262,6 +262,68 @@ async function asFeeType(course, item) {
     return match.name.trim();
 }
 
+/* Discounts of Fee Setup (Discount Amounts: a discount type, for a course / fee / semester, as a percent or an amount) that
+   can be given to one student. Staff choose which to give: nothing is taken off by itself. The percent is of what the student
+   was charged for that fee in that semester (all fees when the discount has no fee); a Fee Type marked not Discount Eligible
+   is left out. A given discount is a waiver (a negative charge) named "Discount: <type> (<fee>)", so it is on the statement,
+   can be reversed, and is shown as Given here. */
+// The school of a course (Settings > Program Setup > Courses > School); a student has no school of their own
+async function schoolOf(db, course) {
+    const { rows } = await db.query(`SELECT coalesce(institute, '') AS school FROM ${T('courses')}
+        WHERE lower(trim(name)) = lower(trim($1)) OR lower(trim(concat_ws(' ', name, '(' || (extra->>'labelSuffix') || ')'))) = lower(trim($1)) LIMIT 1`, [course || '']);
+    return { school: rows[0] ? rows[0].school : '' };
+}
+
+async function discountsFor(db, studentId) {
+    const student = await studentOf(db, studentId);
+    const [{ rows: defs }, { rows: charges }, { rows: types }, info] = await Promise.all([
+        db.query(`SELECT id, discount_type AS "discountType", coalesce(course, '') AS course, coalesce(fee_type, '') AS "feeType", coalesce(period, '') AS period,
+                coalesce(school, '') AS school, calculated_as AS "calculatedAs", value::float8 AS value FROM ${T('discount_amounts')} ORDER BY discount_type`),
+        db.query(`SELECT term, description, amount::float8 AS amount FROM ${T('charges')} WHERE student_id = $1 AND NOT voided`, [student.id]),
+        db.query(`SELECT lower(trim(fee_name)) AS name, upper(coalesce(discount_eligible, '')) AS eligible FROM ${T('fee_types')}`),
+        schoolOf(db, student.admission_course)
+    ]);
+    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    const noDiscount = new Set(types.filter(t => t.eligible.startsWith('N')).map(t => t.name));
+    const out = [];
+    for (const d of defs) {
+        if (d.course && !same(d.course, student.admission_course)) continue;
+        if (d.school && info.school && !same(d.school, info.school)) continue;
+        if (d.feeType && noDiscount.has(d.feeType.trim().toLowerCase())) continue;
+        const terms = d.period ? [d.period] : [...new Set(charges.map(c => c.term || ''))];
+        for (const term of terms) {
+            const base = round2(charges.filter(c => c.amount > 0 && same(c.term, term) && !noDiscount.has(String(c.description).trim().toLowerCase())
+                && (!d.feeType || same(c.description, d.feeType))).reduce((s, c) => s + c.amount, 0));
+            if (base <= 0) continue;
+            const amount = Math.min(base, round2(d.calculatedAs === 'PERCENT' ? base * d.value / 100 : d.value));
+            if (amount <= 0) continue;
+            const description = `Discount: ${d.discountType} (${d.feeType || 'all fees'})`;
+            out.push({ id: d.id + '|' + term, discountType: d.discountType, feeType: d.feeType, term, calculatedAs: d.calculatedAs, value: d.value, base, amount, description,
+                given: charges.some(c => c.amount < 0 && same(c.term, term) && same(c.description, description)) });
+        }
+    }
+    return out;
+}
+
+/* How a student pays: the School Payment Methods of their school (Fee Setup) with the paybill / till or the bank account
+   (Bank Accounts), as the student's portal shows them. */
+async function payDetailsFor(db, studentId) {
+    const student = await studentOf(db, studentId);
+    const st = await schoolOf(db, student.admission_course);
+    const [{ rows: methods }, { rows: banks }] = await Promise.all([
+        db.query(`SELECT school, payment_method AS "method", bank_account AS "bankAccount", pay_number AS "payNumber", account_format AS "accountFormat"
+            FROM ${T('school_payment_methods')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY payment_method`),
+        db.query(`SELECT bank_name AS "bankName", branch, account_name AS "accountName", account_number AS "accountNumber" FROM ${T('bank_accounts')}`)
+    ]);
+    const mine = String((st && st.school) || '').trim().toLowerCase();
+    return methods.filter(m => !String(m.school || '').trim() || !mine || String(m.school).trim().toLowerCase() === mine).map(m => {
+        const label = String(m.bankAccount || '').trim().toLowerCase();
+        const bank = banks.find(b => [b.bankName, b.accountNumber].filter(Boolean).join(' - ').trim().toLowerCase() === label) || {};
+        return { method: m.method || '', payNumber: m.payNumber || '', accountFormat: m.accountFormat || '', bankName: bank.bankName || '', branch: bank.branch || '',
+            accountName: bank.accountName || '', accountNumber: bank.accountNumber || '' };
+    }).filter(m => m.payNumber || m.accountNumber);
+}
+
 async function addFeeItem(session, body) {
     const course = text(body.course, 'The course', { required: true, max: 200 });
     const term = text(body.term, 'The semester', { required: true, max: 100 });
@@ -335,6 +397,10 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (session.kind !== 'student') throw forbidden();
         return send(res, 200, await statement(db, session.studentId, true));
     }
+    if (a === 'my-pay-details' && method === 'GET') {
+        if (session.kind !== 'student') throw forbidden();
+        return send(res, 200, await payDetailsFor(db, session.studentId));
+    }
     // A student's proforma invoice: the fee items of their course for a period (Student Portal > Unit Registration)
     if (a === 'my-proforma' && method === 'GET') {
         if (session.kind !== 'student') throw forbidden();
@@ -363,6 +429,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'payments') return send(res, 200, await paymentsRegister(query));
         if (a === 'balances') return send(res, 200, await balances(db, String(query.get('course') || '').trim()));
         if (a === 'student' && b) return send(res, 200, await statement(db, b));
+        if (a === 'discounts' && b) return send(res, 200, await discountsFor(db, b));
         if (a === 'payment-methods') return send(res, 200, await paymentMethods(db));
         if (a === 'fee-types') return send(res, 200, await feeTypeNames(db, ''));
         if (a === 'fee-structure') {
