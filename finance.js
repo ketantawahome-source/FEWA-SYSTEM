@@ -320,6 +320,7 @@
     /* ---------- Fee structure ---------- */
     async function fees() {
         const items = await call('GET', '/fee-structure');
+        state.feeTypes = await call('GET', '/fee-types').catch(() => []);   // Fee Setup > Fee Types
         state.preview = null;
         // Terms that have fee items but are no longer (or not yet) in Settings still show, so nothing is hidden
         items.forEach(f => { if (!state.terms.includes(f.term)) state.terms.push(f.term); });
@@ -341,7 +342,9 @@
             ${mayEdit() && state.term ? `<div class="report-subtitle">Add a Fee Item to ${esc(state.term)}</div>
             <form data-form="fee" class="fin-form"><div class="grid-3">
                 <div class="form-group"><label>Course *</label><select name="course" required>${courseOptions('', '- choose -')}</select></div>
-                <div class="form-group"><label>Fee item *</label><input name="item" required maxlength="100" list="finItems" placeholder="e.g. Tuition"><datalist id="finItems"><option>Tuition</option><option>Registration</option><option>Exam Fee</option><option>Practical Materials</option><option>Uniform</option></datalist></div>
+                <div class="form-group"><label>Fee item *</label>${state.feeTypes.length
+                    ? `<select name="item" required>${feeItemOptions('')}</select>`
+                    : `<input name="item" required maxlength="100" placeholder="e.g. Tuition"><small>No Fee Types yet: add them in Fee Setup > Fee Types.</small>`}</div>
                 <div class="form-group"><label>Amount (KES) *</label><input name="amount" type="number" min="0" step="0.01" required></div>
             </div><div class="action-bar"><button type="submit" class="btn-submit">Add Fee Item</button></div></form>
             ${others.length && !shown.length ? `<form data-form="copy" class="fin-form fin-filter"><div class="form-group"><label>Copy all fee items from</label><select name="fromTerm">${others.map(t => `<option>${esc(t)}</option>`).join('')}</select></div><button type="submit" class="btn-secondary">Copy to ${esc(state.term)}</button></form>` : ''}` : ''}
@@ -352,6 +355,13 @@
             <div id="finPostResult"></div>` : ''}`
         };
     }
+
+    // The fee items offered for a course: the active Fee Types of Fee Setup that apply to it (none chosen yet: all)
+    const feeItemOptions = course => {
+        const mine = String(course || '').trim().toLowerCase();
+        const list = (state.feeTypes || []).filter(f => !f.appliesTo || !mine || f.appliesTo.toLowerCase() === mine);
+        return `<option value="">- choose -</option>` + list.map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('');
+    };
 
     async function submitFee(form) {
         const data = Object.fromEntries(new FormData(form));
@@ -564,6 +574,12 @@
             if (el && el.tagName !== 'SELECT' && actions[el.dataset.act]) actions[el.dataset.act](el);
         });
         app().addEventListener('change', event => {
+            // Fee structure: the fee items follow the chosen course
+            const pick = event.target.closest('form[data-form="fee"] select[name="course"]');
+            if (pick) {
+                const box = pick.form.querySelector('select[name="item"]');
+                if (box) box.innerHTML = feeItemOptions(pick.value);
+            }
             const el = event.target.closest('select[data-act]');
             if (el && actions[el.dataset.act]) actions[el.dataset.act](el);
         });

@@ -226,10 +226,30 @@ async function feeItemFields(body) {
     return { item: text(body.item, 'The fee item', { required: true, max: 100 }), amount };
 }
 
+/* The Fee Types of Fee Setup (finance.fee_types) are the list fee items are taken from: the active ones of a course
+   (a Fee Type with no course applies to all courses), in the order of their priority. */
+async function feeTypeNames(db, course) {
+    const { rows } = await db.query(`SELECT fee_name AS name, coalesce(trim(applies_to), '') AS "appliesTo" FROM ${T('fee_types')}
+        WHERE coalesce(trim(fee_name), '') <> '' AND upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE'
+        ORDER BY priority NULLS LAST, fee_name`);
+    const mine = String(course || '').trim().toLowerCase();
+    return rows.filter(r => !r.appliesTo || !mine || r.appliesTo.toLowerCase() === mine);
+}
+
+// Once Fee Types exist, a fee item must be one of them (so Fee Setup and the fee structure are one list); returns its name
+async function asFeeType(course, item) {
+    const { rows: [any] } = await getPool().query(`SELECT count(*)::int AS n FROM ${T('fee_types')} WHERE coalesce(trim(fee_name), '') <> ''`);
+    if (!any.n) return item;
+    const match = (await feeTypeNames(getPool(), course)).find(f => f.name.trim().toLowerCase() === item.toLowerCase());
+    if (!match) throw problem(`"${item}" is not an active Fee Type for ${course}. Add it in Manage Finance > Fee Setup > Fee Types first.`);
+    return match.name.trim();
+}
+
 async function addFeeItem(session, body) {
     const course = text(body.course, 'The course', { required: true, max: 200 });
     const term = text(body.term, 'The semester', { required: true, max: 100 });
-    const { item, amount } = await feeItemFields(body);
+    const fields = await feeItemFields(body);
+    const item = await asFeeType(course, fields.item), amount = fields.amount;
     try {
         await getPool().query(`INSERT INTO ${T('fee_structure')} (id, course, term, item, amount, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
             [newId('fee'), course, term, item, amount, session.account.username]);
@@ -261,7 +281,15 @@ async function postFees(session, body) {
             SELECT 'chg-' || gen_random_uuid()::text, s.id, s.adm_no, f.term, f.item, f.amount, 'structure', $3
             FROM ${T('students')} s
             JOIN ${T('fee_structure')} f ON lower(f.course) = lower(s.admission_course) AND lower(f.term) = lower($1)
+            LEFT JOIN ${T('fee_types')} ft ON lower(trim(ft.fee_name)) = lower(trim(f.item))
+                AND (coalesce(trim(ft.applies_to), '') = '' OR lower(trim(ft.applies_to)) = lower(trim(s.admission_course)))
             WHERE coalesce(s.active_student, 'yes') <> 'no' AND ($2 = '' OR lower(s.admission_course) = lower($2))
+              AND (ft.id IS NULL OR (
+                    upper(coalesce(ft.status, 'ACTIVE')) <> 'INACTIVE'                      -- an inactive Fee Type is not charged
+                    AND upper(coalesce(ft.optional_fee, 'N')) NOT LIKE 'Y%'                 -- an optional fee is added by hand
+                    AND NOT (upper(coalesce(ft.charge_once, 'N')) LIKE 'Y%' AND EXISTS (    -- charged once: not again in another semester
+                        SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided
+                            AND lower(c.description) = lower(f.item) AND lower(coalesce(c.term, '')) <> lower(f.term)))))
             ON CONFLICT DO NOTHING
             RETURNING student_id, amount::float8 AS amount`, [term, course, session.account.username]);
         await client.query(body.preview ? 'ROLLBACK' : 'COMMIT');
@@ -318,6 +346,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'payments') return send(res, 200, await paymentsRegister(query));
         if (a === 'balances') return send(res, 200, await balances(db, String(query.get('course') || '').trim()));
         if (a === 'student' && b) return send(res, 200, await statement(db, b));
+        if (a === 'fee-types') return send(res, 200, await feeTypeNames(db, ''));
         if (a === 'fee-structure') {
             const { rows } = await db.query(`SELECT id, course, term, item, amount::float8 AS amount FROM ${T('fee_structure')}
                 ORDER BY course, term, created_at, id`);
@@ -364,7 +393,12 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             changed(['fee_structure']);
             return send(res, 200, result);
         } else if (method === 'PUT' && a === 'fee-structure' && b) {
-            const { item, amount } = await feeItemFields(await body());
+            const fields = await feeItemFields(await body());
+            const { rows: [row] } = await db.query(`SELECT course, item FROM ${T('fee_structure')} WHERE id = $1`, [b]);
+            if (!row) throw problem('That fee item was not found.', 404);
+            const amount = fields.amount;
+            // Renaming must still give a Fee Type; changing only the amount of an older free-typed item is allowed
+            const item = fields.item.toLowerCase() === row.item.toLowerCase() ? row.item : await asFeeType(row.course, fields.item);
             try {
                 const { rowCount } = await db.query(`UPDATE ${T('fee_structure')} SET item = $2, amount = $3 WHERE id = $1`, [b, item, amount]);
                 if (!rowCount) throw problem('That fee item was not found.', 404);
