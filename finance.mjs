@@ -28,8 +28,24 @@ export function initFinance(from) {
     ({ getPool, T, send, readBody, staffCan, mirrorChanged, SMALL_BODY_BYTES } = from);
 }
 
-const METHODS = ['MPESA', 'BANK', 'CASH', 'CHEQUE'];
-const NEEDS_REFERENCE = ['MPESA', 'BANK', 'CHEQUE']; // cash has no code
+const DEFAULT_METHODS = [{ code: 'MPESA', name: 'M-Pesa', needsReference: true }, { code: 'BANK', name: 'Bank Deposit / EFT', needsReference: true },
+    { code: 'CASH', name: 'Cash', needsReference: false }, { code: 'CHEQUE', name: 'Cheque', needsReference: true }];
+
+/* How fees can be paid: the active Payment Methods of Fee Setup (finance.payment_methods); the four usual ones until
+   Fee Setup has any. The code kept on a payment is the code of the method (letters and digits only), so the older
+   payments (MPESA, BANK, CASH, CHEQUE) keep working. */
+async function paymentMethods(db) {
+    const { rows } = await db.query(`SELECT name, code, needs_reference AS "needsReference" FROM ${T('payment_methods')}
+        WHERE coalesce(trim(name), '') <> '' AND upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY name`);
+    if (!rows.length) return DEFAULT_METHODS;
+    const alias = { BANKDEPOSIT: 'BANK', BANKDEPOSITEFT: 'BANK', MPESAPAYBILL: 'MPESA' };
+    return rows.map(r => {
+        let code = String(r.code || r.name).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 30);
+        code = alias[code] || code;
+        const need = String(r.needsReference || '').toUpperCase();
+        return { code, name: r.name.trim(), needsReference: need ? need.startsWith('Y') : code !== 'CASH' };
+    });
+}
 const MAX_AMOUNT = 10000000;
 const READ = ['finance.view', 'finance.add', 'finance.edit'];
 
@@ -141,9 +157,10 @@ async function recordPayment(session, body) {
         throw problem(`This amount is above your limit of KES ${limit.toLocaleString('en-US')}. Ask an administrator to record it.`, 403);
     }
     const method = text(body.method, 'The payment method').toUpperCase();
-    if (!METHODS.includes(method)) throw problem('Choose how the payment was made.');
+    const how = (await paymentMethods(getPool())).find(m => m.code === method);
+    if (!how) throw problem('Choose how the payment was made.');
     const reference = text(body.reference, 'The reference', { max: 60 }).toUpperCase();
-    if (NEEDS_REFERENCE.includes(method) && !reference) throw problem('Enter the transaction code / reference number.');
+    if (how.needsReference && !reference) throw problem('Enter the transaction code / reference number.');
     const paidOn = String(body.paidOn || today());
     if (!isDate(paidOn)) throw problem('The payment date is not valid.');
     if (paidOn > today()) throw problem('The payment date cannot be in the future.');
@@ -184,7 +201,7 @@ async function paymentsRegister(query) {
         if (!isDate(query.get('to'))) throw problem('The To date is not valid.');
         add('paid_on <= ?', query.get('to'));
     }
-    if (METHODS.includes(String(query.get('method')))) add('method = ?', query.get('method'));
+    if (/^[A-Z0-9]{1,30}$/.test(String(query.get('method')))) add('method = ?', query.get('method'));
     const q = String(query.get('q') || '').trim().toLowerCase();
     if (q) add(`position(? in lower(concat_ws(' ', adm_no, student_name, reference, receipt_no))) > 0`, q);
     if (query.get('voided') !== 'yes') where.push('NOT voided');
@@ -346,6 +363,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'payments') return send(res, 200, await paymentsRegister(query));
         if (a === 'balances') return send(res, 200, await balances(db, String(query.get('course') || '').trim()));
         if (a === 'student' && b) return send(res, 200, await statement(db, b));
+        if (a === 'payment-methods') return send(res, 200, await paymentMethods(db));
         if (a === 'fee-types') return send(res, 200, await feeTypeNames(db, ''));
         if (a === 'fee-structure') {
             const { rows } = await db.query(`SELECT id, course, term, item, amount::float8 AS amount FROM ${T('fee_structure')}

@@ -6,8 +6,11 @@
 (function () {
     const TABS = [['overview', 'Overview'], ['pay', 'Record Payment'], ['payments', 'Payments'],
         ['statement', 'Student Statement'], ['fees', 'Fee Structure'], ['balances', 'Balances']];
-    const METHODS = [['MPESA', 'M-Pesa'], ['BANK', 'Bank Deposit / EFT'], ['CASH', 'Cash'], ['CHEQUE', 'Cheque']];
-    const METHOD_NAME = Object.fromEntries(METHODS);
+    // How fees can be paid: the Payment Methods of Fee Setup (loaded when the page opens); these four until then.
+    // METHOD_NAME also keeps the names of older payments, and NEEDS_REF says which methods need a code / slip number.
+    let METHODS = [['MPESA', 'M-Pesa'], ['BANK', 'Bank Deposit / EFT'], ['CASH', 'Cash'], ['CHEQUE', 'Cheque']];
+    let METHOD_NAME = Object.fromEntries(METHODS);
+    let NEEDS_REF = { MPESA: true, BANK: true, CASH: false, CHEQUE: true };
 
     const state = { tab: 'overview', terms: [], courses: [], org: null, paymentDetails: null, student: null, statement: null,
         term: '', register: [], balances: [], preview: null, ready: false, token: 0 };
@@ -48,6 +51,13 @@
         const periods = Array.isArray(schedules) ? schedules : [];
         const most = Math.max(1, ...courseItems.map(semestersOf), ...periods.map(p => Number(p.periodNumber) || 0));
         state.terms = Array.from({ length: most }, (_, i) => `SEMESTER ${i + 1}`);
+        // Payment Methods of Fee Setup
+        const methods = await api('GET', '/finance/payment-methods').catch(() => null);
+        if (Array.isArray(methods) && methods.length) {
+            METHODS = methods.map(m => [m.code, m.name]);
+            METHOD_NAME = { ...METHOD_NAME, ...Object.fromEntries(METHODS) };
+            NEEDS_REF = Object.fromEntries(methods.map(m => [m.code, m.needsReference]));
+        }
         state.org = org || {};
         state.paymentDetails = details || {};
         // The semester running today in the Semester Schedule, else the first one
@@ -184,7 +194,7 @@
                     try { await loadStudent(id); document.getElementById('finPicked').innerHTML = pickedCard(); } catch (err) { fail(err); }
                 });
                 const form = document.getElementById('finPayForm');
-                const needRef = () => document.getElementById('finRefNeed').style.visibility = form.method.value === 'CASH' ? 'hidden' : 'visible';
+                const needRef = () => document.getElementById('finRefNeed').style.visibility = NEEDS_REF[form.method.value] === false ? 'hidden' : 'visible';
                 form.method.addEventListener('change', needRef);
                 needRef();
             }
@@ -202,7 +212,7 @@
         if (!state.student) return showToast('Choose the student first.', 'warning');
         const button = document.getElementById('finPaySave');
         const data = Object.fromEntries(new FormData(form));
-        if (data.method !== 'CASH' && !String(data.reference).trim()) return showToast('Enter the transaction code / reference number.', 'warning');
+        if (NEEDS_REF[data.method] !== false && !String(data.reference).trim()) return showToast('Enter the transaction code / reference number.', 'warning');
         const sure = `Record ${kes(data.amount)} ${METHOD_NAME[data.method]} from ${state.student.name} (${state.student.admNo})?\n\nA receipt number is given and the payment cannot be deleted, only reversed.`;
         if (!await fewaConfirm(sure)) return;
         button.disabled = true;
@@ -256,7 +266,7 @@
         try {
             state.register = await call('GET', '/payments?' + params);
             const live = state.register.filter(p => !p.voided);
-            const byMethod = METHODS.map(([v, n]) => [n, live.filter(p => p.method === v).reduce((s, p) => s + p.amount, 0)]).filter(([, total]) => total);
+            const byMethod = Object.entries(METHOD_NAME).map(([v, n]) => [n, live.filter(p => p.method === v).reduce((s, p) => s + p.amount, 0)]).filter(([, total]) => total);
             holder.innerHTML = `<div class="fin-totals"><b>${live.length} payment${live.length === 1 ? '' : 's'}: ${kes(live.reduce((s, p) => s + p.amount, 0))}</b>
                 ${byMethod.map(([n, total]) => `<span>${esc(n)} ${kes(total)}</span>`).join('')}</div>
                 ${state.register.length >= 1000 ? '<p class="fin-note fin-bad">Only the newest 1,000 are shown. Narrow the dates.</p>' : ''}
