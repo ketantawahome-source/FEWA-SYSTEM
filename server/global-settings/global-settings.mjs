@@ -28,6 +28,10 @@ export const DEFAULT_CONTROLS = { systemOpen: true, closedMessage: '', staffLogi
     registrationFeePercent: 0,
     // Staff and students are logged out after this many minutes without any activity (0 = never); auth.js idleLogout
     idleLogoutMinutes: 30,
+    // Manage Finance (owner, 2026-12-01; finance.mjs financeControls): how far back a receipt may be dated (0 = no limit),
+    // the largest receipt (0 = the system maximum, KES 10,000,000), and switches for parts of the Payments screens
+    receiptBackdateDays: 0, maxReceiptAmount: 0, depositRequired: true, prospectReceipting: true, cashBasis: true,
+    manualAllocation: true, feeReminders: true,
     // Which settings the school may change itself (Settings > Organisation Setup > School Settings), ticked by the owner
     schoolMayChange: {} };
 
@@ -44,6 +48,13 @@ export const SETTING_DEFS = [
     { control: 'registrationFeePercent', label: 'Fees paid before registration (%)', hint: '0 = no fee needed. 50 = half of the fees.', name: 'COURSE_REGISTRATION_FEE_PERCENT', type: 'number', max: 100, description: 'The share of their fees (0 to 100 %) a student must have paid before the Student Portal shows their course units and lets them register. 0: no fee needed.' },
     { control: 'idleLogoutMinutes', label: 'Minutes without activity before logging out', hint: '0 = never. e.g. 30.', name: 'IDLE_LOGOUT_MINUTES', type: 'number', max: 480, description: 'Staff and students are logged out after this many minutes without using the system (1 to 480). 0: never.' },
     { control: 'newSidebar', label: 'New sidebar', hint: '', name: 'NEW_SIDEBAR_ENABLED', type: 'yesNo', description: 'YES: the new floating sidebar. NO: the classic sidebar.' },
+    { control: 'receiptBackdateDays', label: 'Days back a receipt may be dated', hint: '0 = no limit.', name: 'FINANCE_RECEIPT_BACKDATE_DAYS', type: 'number', max: 3650, description: 'How many days before today the Payment Date of a receipt may be (0 to 3650). 0: no limit. A receipt can never be dated in the future.' },
+    { control: 'maxReceiptAmount', label: 'Largest receipt (KES)', hint: '0 = KES 10,000,000.', name: 'FINANCE_MAX_RECEIPT_AMOUNT', type: 'number', max: 10000000, description: 'The largest amount one receipt may be for (KES). 0: the system maximum, KES 10,000,000. The Auth Limit of a role still applies.' },
+    { control: 'depositRequired', label: 'Deposit account required on receipts', hint: '', name: 'FINANCE_DEPOSIT_ACCOUNT_REQUIRED', type: 'yesNo', description: 'YES: every receipt must say which bank account (or the cash office) the money went to, once Fee Setup has bank accounts. NO: Deposit to may be left empty.' },
+    { control: 'prospectReceipting', label: 'Prospect receipting', hint: '', name: 'FINANCE_PROSPECT_RECEIPTING_ENABLED', type: 'yesNo', description: 'YES: payments can be received from online applicants before admission (Receipt > Prospect Receipting). NO: only admitted students.' },
+    { control: 'cashBasis', label: 'Cash Basis receipting', hint: '', name: 'FINANCE_CASH_BASIS_ENABLED', type: 'yesNo', description: 'YES: a receipt may be Cash Basis (income for one fee, not against the balance of the student). NO: every receipt is Accrual Basis (clears the fees).' },
+    { control: 'manualAllocation', label: 'Receipts may be allocated by hand', hint: '', name: 'FINANCE_MANUAL_ALLOCATION_ENABLED', type: 'yesNo', description: 'YES: staff with Allocate Receipts may share a receipt between fees (Payments > Allocate). NO: receipts always pay the oldest fees first.' },
+    { control: 'feeReminders', label: 'Fee reminders can be sent', hint: '', name: 'FINANCE_FEE_REMINDERS_ENABLED', type: 'yesNo', description: 'YES: fee reminder emails can be sent (Payments > Send). NO: reminders can be prepared but not sent.' },
     { control: 'shortCourses', label: 'Short courses offered', hint: '', name: 'SHORT_COURSES_ENABLED', type: 'yesNo', description: 'NO hides the short courses (Settings, online applications, new students, Course units). Students already on a short course keep it.' }
 ];
 // Checks the changed values in body (only the controls named in keys) and returns the settings with them

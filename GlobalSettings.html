@@ -9,7 +9,7 @@
     <!-- The owner's hidden page, opened at /GLOBALSETTINGS (server.mjs, "Global Settings"). It is not linked from
          any other page. Everything here is checked again by the server; the page only shows the settings.
          Laid out as a settings table: SETTING_NAME | value | ticked when changed | description. -->
-    <link rel="stylesheet" href="styles.css?v=20261201g">
+    <link rel="stylesheet" href="styles.css?v=20261201h">
     <script src="safe-actions.js"></script>
     <!-- The settings table's font: Source Sans 3, small and plain like a settings list -->
     <style>
@@ -316,6 +316,26 @@
             { control: 'newSidebar', name: 'NEW_SIDEBAR_ENABLED', yesNo: true,
               description: 'YES: the new floating sidebar (menu search, glowing open item, Change Password and Log Out at the bottom). NO: the classic sidebar.',
               off: 'Go back to the classic sidebar? Staff see the change the next time they open or refresh a page.' },
+            // Manage Finance (owner, 2026-12-01)
+            { control: 'receiptBackdateDays', name: 'FINANCE_RECEIPT_BACKDATE_DAYS', number: true, max: 3650,
+              description: 'How many days before today the Payment Date of a receipt may be (0 to 3650), e.g. 7: today and the 7 days before it. 0: no limit. A receipt can never be dated in the future.' },
+            { control: 'maxReceiptAmount', name: 'FINANCE_MAX_RECEIPT_AMOUNT', number: true, max: 10000000,
+              description: 'The largest amount one receipt may be for (KES), on the Receipt tab and in Excel uploads. 0: the system maximum, KES 10,000,000. The Auth Limit of a role (Role Operations) still applies.' },
+            { control: 'depositRequired', name: 'FINANCE_DEPOSIT_ACCOUNT_REQUIRED', yesNo: true,
+              description: 'YES: every receipt must say which bank account (or the cash office) the money went to, once Fee Setup > Bank Accounts has an account. NO: Deposit to may be left empty.',
+              off: 'Let receipts be saved without a Deposit to account?' },
+            { control: 'prospectReceipting', name: 'FINANCE_PROSPECT_RECEIPTING_ENABLED', yesNo: true,
+              description: 'YES: payments can be received from online applicants before they are admitted (Payments > Receipt > Prospect Receipting); they move to the student when admitted. NO: only admitted students can pay.',
+              off: 'Switch off Prospect Receipting? Payments already received from prospects stay.' },
+            { control: 'cashBasis', name: 'FINANCE_CASH_BASIS_ENABLED', yesNo: true,
+              description: 'YES: a receipt may be Cash Basis (booked as income for one fee and not taken off the balance of the student). NO: every receipt is Accrual Basis (it clears the fees of the student). Receipts already saved stay as they are.',
+              off: 'Switch off Cash Basis receipting?' },
+            { control: 'manualAllocation', name: 'FINANCE_MANUAL_ALLOCATION_ENABLED', yesNo: true,
+              description: 'YES: staff with the right Allocate Receipts may share a receipt between the fees of a student by hand (Payments > Allocate). NO: every receipt pays the oldest fees first; shares saved before stay.',
+              off: 'Switch off allocating receipts by hand?' },
+            { control: 'feeReminders', name: 'FINANCE_FEE_REMINDERS_ENABLED', yesNo: true,
+              description: 'YES: fee reminder emails can be sent (Payments > Send, by staff with Send Fee Reminders). NO: reminders can still be prepared and looked at, but not sent.',
+              off: 'Stop fee reminder emails from being sent?' },
             { control: 'shortCourses', name: 'SHORT_COURSES_ENABLED', yesNo: true,
               description: 'NO switches the short courses off: the Short Courses tab (Settings > Program Setup) and the short course choices on a course are hidden, short courses are not offered on the online application form, for new students (student form and Excel import) or in Course units. Students already on a short course keep it and their course still ends on time. Nothing saved is deleted.',
               off: 'Hide the short courses part? Staff see the change the next time they open or refresh a page.' }

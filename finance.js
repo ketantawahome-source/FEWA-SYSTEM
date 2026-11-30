@@ -31,7 +31,8 @@
     const mayVoid = () => can('finance', 'void');
     // the Payments tabs' own rights (auth.js ROLE_OPERATIONS; roles set up before have them through Edit Fees / Record Fee Payments)
     const mayAllocate = () => can('finance', 'allocate'), mayStructure = () => can('finance', 'structure'), mayBill = () => can('finance', 'bill'),
-        mayNotes = () => can('finance', 'notes'), mayRemind = () => can('finance', 'remind');
+        mayDebit = () => can('finance', 'debit'), mayCredit = () => can('finance', 'credit'), mayNotes = () => mayDebit() || mayCredit(),
+        mayRemind = () => can('finance', 'remind');
 
     /* ---------- Settings lists (semesters, courses, the college's details), read once per opening ----------
        The semesters (SEMESTER 1, 2...) are those of Academic Management > Semester Schedule (Academic Terms is no
@@ -60,6 +61,8 @@
         // how many years each course has (3 semesters a year), for Structure > Replicate for
         state.courseYears = new Map(courseItems.map(c => [c.labelSuffix ? `${c.name} (${c.labelSuffix})` : c.name, Math.max(1, Math.ceil(semestersOf(c) / 3))]));
         state.terms = Array.from({ length: most }, (_, i) => `SEMESTER ${i + 1}`);
+        // Global Settings for Manage Finance (FINANCE_...): what is switched on, how far back a receipt may be dated
+        state.controls = await api('GET', '/finance/controls').catch(() => ({})) || {};
         // Payment Methods of Fee Setup
         const methods = await api('GET', '/finance/payment-methods').catch(() => null);
         if (Array.isArray(methods) && methods.length) {
@@ -241,7 +244,10 @@
         state.deposits = deposits;
         state.lastReceipts = mine;
         const row = (label, html, required, id) => `<div class="fin-rc-row"><label${id ? ` for="${id}"` : ''}>${label}${required ? ' <span class="req">*</span>' : ''}</label><div>${html}</div></div>`;
-        const banks = deposits.length > 1; // more than the cash office: Deposit to is required
+        // more than the cash office: Deposit to is required (unless Global Settings FINANCE_DEPOSIT_ACCOUNT_REQUIRED is NO)
+        const banks = deposits.length > 1 && state.controls.depositRequired !== false;
+        if (state.controls.prospectReceipting === false) state.payer = 'student';
+        const oldest = state.controls.receiptBackdateDays ? (() => { const d = new Date(today() + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - state.controls.receiptBackdateDays); return d.toISOString().slice(0, 10); })() : '';
         return {
             html: `<div class="fin-rc-title">Receipt a payment</div>
             <p class="fin-info">Type the student's name or registration number, and choose them from the list.</p>
@@ -254,13 +260,13 @@
                 <div class="fin-rc-section">STUDENT</div>
                 ${row('Receipt Type', `<div class="fin-seg" role="group">
                     <button type="button" data-act="payer" data-payer="student" class="${isProspect() ? '' : 'on'}">Student Receipting</button>
-                    <button type="button" data-act="payer" data-payer="prospect" class="${isProspect() ? 'on' : ''}">Prospect Receipting</button></div>`)}
+                    ${state.controls.prospectReceipting === false ? '' : `<button type="button" data-act="payer" data-payer="prospect" class="${isProspect() ? 'on' : ''}">Prospect Receipting</button>`}</div>`)}
                 ${row(isProspect() ? 'Prospect' : 'Student', `<div class="fin-find"><input id="finPayFind" type="search" autocomplete="off"
                         placeholder="${isProspect() ? 'Prospect no. (e.g. PRP-00012) or name' : 'AdmNo or name, e.g. HD01/001 or Amina'}">
                     <div id="finPayFindList" class="fin-found"></div></div><div id="finPicked">${payerChosen() ? pickedCard() : ''}</div>`, true, 'finPayFind')}
                 <div class="fin-rc-section">PAYMENT</div>
                 ${row('Amount Paid', `<div class="fin-money"><span>KES</span><input name="amount" type="number" min="1" step="0.01" required inputmode="decimal"></div>`, true)}
-                ${row('Payment Date', `<input name="paidOn" type="date" value="${today()}" max="${today()}" required>`, true)}
+                ${row('Payment Date', `<input name="paidOn" type="date" value="${today()}" max="${today()}"${oldest ? ` min="${oldest}"` : ''} required>`, true)}
                 ${row('Payment Method', `<div class="fin-with-btn"><select name="method" required><option value="">-- select one --</option>
                     ${METHODS.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('')}</select>
                     ${can('finance', 'setup') ? '<button type="button" class="btn-secondary btn-small" data-act="add-method" title="Add a payment method (Fee Setup > Payment Methods)">+</button>' : ''}</div>`, true)}
@@ -275,7 +281,7 @@
                 <div id="finMore" hidden>
                     ${row('Fee Paid By', `<select name="paidByPick" id="finPaidBy">${paidByOptions()}</select>
                         <input name="paidByOther" id="finPaidByOther" maxlength="100" placeholder="Type the name of who paid" hidden>`)}
-                    ${row('Receipting Model', `<select name="receiptingModel" id="finModel"><option value="ACCRUAL">Accrual Basis</option><option value="CASH">Cash Basis</option></select>
+                    ${row('Receipting Model', `<select name="receiptingModel" id="finModel"><option value="ACCRUAL">Accrual Basis</option>${state.controls.cashBasis === false ? '' : '<option value="CASH">Cash Basis</option>'}</select>
                         <small class="fin-note fin-hint">Accrual: the payment clears the student's invoices. Cash: it is booked as income for the fee chosen below.</small>`)}
                     <div id="finIncomeRow" hidden>${row('Fee', `<select name="incomeFee" id="finIncomeFee"><option value="">-- select one --</option>${(state.feeTypes || []).map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('')}</select>
                         ${(state.feeTypes || []).length ? '' : '<small class="fin-note">No Fee Types yet: add them in Fee Setup &gt; Fee Types.</small>'}`, true)}</div>
@@ -513,7 +519,8 @@
                 <td class="fin-num"><input type="number" class="fin-alloc-in" data-charge="${esc(f.id)}" min="0" max="${f.most}" step="0.01" value="${f.here || ''}" placeholder="0"${mayAllocate() ? '' : ' disabled'}></td></tr>`).join('')}
             </tbody></table></div>
             <div class="fin-totals" id="finAllocTotal"></div>
-            ${mayAllocate() ? `<div class="fin-actions"><button type="button" class="btn-secondary" data-act="alloc-fill">Fill oldest first</button>
+            ${state.controls.manualAllocation === false ? '<p class="fin-note">Allocating receipts by hand is switched off (Global Settings FINANCE_MANUAL_ALLOCATION_ENABLED): every receipt pays the oldest fees first.</p>' : ''}
+            ${mayAllocate() && state.controls.manualAllocation !== false ? `<div class="fin-actions"><button type="button" class="btn-secondary" data-act="alloc-fill">Fill oldest first</button>
                 <button type="button" class="btn-submit fin-save" data-act="alloc-save">Save allocation</button>
                 ${a.receipt.manual ? '<button type="button" class="btn-secondary" data-act="alloc-auto">Back to automatic</button>' : ''}</div>`
                 : '<p class="fin-note">You can look but not change it (your role needs Edit Fee Payments).</p>'}`;
@@ -549,7 +556,7 @@
         if (!state.feeTypes) state.feeTypes = await call('GET', '/fee-types').catch(() => []);
         const c = state.choices;
         const opt = (list, blank = '-- select one --') => `<option value="">${blank}</option>` + list.map(v => Array.isArray(v) ? `<option value="${esc(v[0])}">${esc(v[1])}</option>` : `<option value="${esc(v)}">${esc(v)}</option>`).join('');
-        const tickRow = (key, label, html, locked) => `<div class="fin-rc-row"><label class="fin-tick"><input type="checkbox" name="use_${key}"${locked ? ' checked disabled' : ''}> ${label}</label><div>${html}</div></div>`;
+        const tickRow = (key, label, html, locked) => `<div class="fin-rc-row"><label class="fin-tick"><input type="checkbox" name="use_${key}"${locked === true ? ' checked disabled' : locked ? ' checked' : ''}> ${label}</label><div>${html}</div></div>`;
         return `<p class="fin-info">Pick a student for their statement, find a receipt or invoice by number, or choose the filters for a year or course report.</p>
             <div class="fin-rep-grid">
               <div>
@@ -576,7 +583,7 @@
                   ${tickRow('year', 'Year', `<select name="year">${opt(c.years.map(y => [y, 'YEAR ' + y]))}</select>`)}
                   ${tickRow('intake', 'Intake', `<select name="intake">${opt(state.scopeLists.intakes)}</select>`)}
                   ${tickRow('batch', 'Batch', `<select name="batch">${batchChoices('', '')}</select>`, true)}
-                  ${tickRow('period', 'Period', `<select name="period">${opt(state.terms, '-- all periods --')}</select>`, true)}
+                  ${tickRow('period', 'Period', `<select name="period">${state.terms.map(t => `<option${t === state.term ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`, 'ticked')}
                   ${tickRow('feeType', 'Fee type', `<select name="feeType">${opt((state.feeTypes || []).map(f => f.name))}</select>`)}
                   ${frow('Students', `<select name="students"><option value="active">Active students</option><option value="all">-- all students --</option><option value="inactive">Inactive students</option></select>`)}
                   ${frow('Format', `<select name="format"><option value="pdf">PDF</option><option value="excel">Excel</option><option value="screen">On the page only</option></select>`)}
@@ -592,6 +599,7 @@
                   ${frow('% balance', '<input type="number" name="percent" min="0" max="100" placeholder="0 = all students">', 'Lists students owing at least this share of their fees. Uses the filters above and the One student box too.')}
                   ${frow('', '<label class="fin-tick"><input type="checkbox" name="balanceOnly"> Students with a balance only</label>')}
                   ${frow('', '<button type="button" class="btn-submit fin-save" data-act="rep-run" data-kind="periodic-balances">Periodic Balances</button>')}
+                  <p class="fin-links"><button type="button" class="fin-link" data-act="more-reports"><b>More finance reports</b></button></p>
                 </form>
               </div>
             </div>
@@ -603,7 +611,8 @@
         const form = document.getElementById('finRepFilters');
         const q = new URLSearchParams();
         for (const k of ['course', 'year', 'intake', 'feeType']) if (form.elements['use_' + k].checked && form.elements[k].value) q.set(k, form.elements[k].value);
-        for (const k of ['batch', 'period', 'students', 'percent']) if (form.elements[k].value) q.set(k, form.elements[k].value);
+        for (const k of ['batch', 'students', 'percent']) if (form.elements[k].value) q.set(k, form.elements[k].value);
+        if (form.elements.use_period.checked && form.elements.period.value) q.set('period', form.elements.period.value);
         if (form.elements.balanceOnly.checked) q.set('balanceOnly', '1');
         if (state.repStudent) q.set('studentId', state.repStudent.id);
         return q;
@@ -614,7 +623,7 @@
         for (const [k, n] of [['course', 'Course'], ['year', 'Year'], ['intake', 'Intake'], ['feeType', 'Fee type']]) {
             if (form.elements['use_' + k].checked && form.elements[k].value) parts.push(`${n}: ${k === 'year' ? 'YEAR ' : ''}${form.elements[k].value}`);
         }
-        parts.push('Batch: ' + (form.elements.batch.value || 'all'), 'Period: ' + (form.elements.period.value || 'all'),
+        parts.push('Batch: ' + (form.elements.batch.value || 'all'), 'Period: ' + (form.elements.use_period.checked && form.elements.period.value || 'all'),
             'Students: ' + form.elements.students.selectedOptions[0].text.replace(/-/g, '').trim());
         return parts.join(' · ');
     }
@@ -824,7 +833,8 @@
                 ${list.map((r, i) => `<tr><td><input type="checkbox" class="fin-send-tick" data-i="${i}"${reach(r) ? ' checked' : ' disabled'}></td><td>${esc(r.name)}<br><small>${esc(r.admNo)}</small></td>
                     <td>${esc(reach(r) || 'none on the record')}</td><td class="fin-num">${kes(r.balance)}</td><td class="fin-num">${r.percentPaid}%</td><td><small>${r.subject ? '<b>' + esc(r.subject) + '</b><br>' : ''}${esc(r.text)}</small></td></tr>`).join('')}
                 </tbody></table></div>
-                ${data.channel === 'email' && mayRemind() ? '<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="send-now">Send the ticked emails</button></div><div id="finSendResult"></div>' : ''}`
+                ${data.channel === 'email' && state.controls.feeReminders === false ? '<p class="fin-note fin-bad">Sending fee reminders is switched off (Global Settings FINANCE_FEE_REMINDERS_ENABLED).</p>' : ''}
+                ${data.channel === 'email' && mayRemind() && state.controls.feeReminders !== false ? '<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="send-now">Send the ticked emails</button></div><div id="finSendResult"></div>' : ''}`
                 : '<p class="fin-note">No student matches these filters (with a balance in the range).</p>';
             const all = document.getElementById('finSendAll');
             if (all) all.addEventListener('change', () => document.querySelectorAll('.fin-send-tick:not(:disabled)').forEach(t => { t.checked = all.checked; }));
@@ -862,8 +872,8 @@
     async function payments() {
         return {
             html: `${await reportForm()}
-            <div class="section-title fin-register-title">RECEIPTS REGISTER</div>
-            <form id="finFilter" data-form="payments" class="fin-filter">
+            <details class="fin-rc-upload fin-register-title"><summary><span><b>Receipts register</b><br><small>Every receipt between two dates, by method; export to Excel</small></span></summary>
+            <div class="fin-rc-upload-body"><form id="finFilter" data-form="payments" class="fin-filter">
                 <div class="form-group"><label>From</label><input type="date" name="from" value="${today().slice(0, 8)}01"></div>
                 <div class="form-group"><label>To</label><input type="date" name="to" value="${today()}"></div>
                 <div class="form-group"><label>Method</label><select name="method"><option value="">All</option>${METHODS.map(([v, n]) => `<option value="${v}">${n}</option>`).join('')}</select></div>
@@ -872,7 +882,7 @@
                 <button type="submit" class="btn-submit">Show</button>
                 <button type="button" class="btn-secondary" data-act="export-payments">Export to Excel (CSV)</button>
             </form>
-            <div id="finRegister"></div>`,
+            <div id="finRegister"></div></div></details>`,
             after: () => {
                 finder('finRepFind', async id => {
                     try {
@@ -1296,7 +1306,7 @@
                 ${mayNotes() ? `<div class="fin-rep-head">Debit and credit notes</div>
                 <p class="fin-info">Choose debit (adds to the balance) or credit (reduces it), the student, the fee and the amount.</p>
                 <form id="finNoteForm" data-form="note" data-no-save-question class="fin-rc-form" autocomplete="off">
-                  ${frow('Type', `<select name="type"><option value="debit">Debit note - adds to the student's balance</option>${mayNotes() ? '<option value="credit">Credit note - reduces the student\'s balance</option>' : ''}</select>`)}
+                  ${frow('Type', `<select name="type">${mayDebit() ? '<option value="debit">Debit note - adds to the balance of the student</option>' : ''}${mayCredit() ? '<option value="credit">Credit note - reduces the balance of the student</option>' : ''}</select>`)}
                   ${frow('Student', `<div class="fin-find"><input id="finNoteFind" type="search" placeholder="name or admission number"><div id="finNoteFindList" class="fin-found"></div></div>`,
                       state.noteStudent ? `Chosen: <b>${esc(state.noteStudent.name)} (${esc(state.noteStudent.admNo)})</b>` : '', 'finNoteFind')}
                   ${frow('Fee type', `<div class="fin-with-btn"><select name="feeType" data-act="note-fee">${opt((state.feeTypes || []).map(f => f.name), '-- select one --')}</select>
@@ -1708,6 +1718,7 @@
             catch (err) { fail(err); }
         },
         // Report
+        'more-reports': () => { const link = document.querySelector('#sidebar [data-open="reports-finance"]'); if (link) link.click(); },
         'rep-clear-student': () => { state.repStudent = null; show('payments'); },
         'rep-statement': studentStatementPdf,
         'rep-explain': async () => {

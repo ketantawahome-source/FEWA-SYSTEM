@@ -21,6 +21,7 @@
      POST   fee-structure-copy               copy a term's fee items to another term      finance.edit
      POST   post-fees                        charge the fee structure to the students     finance.add (preview: true only counts) */
 import { randomBytes } from 'node:crypto';
+import { DEFAULT_CONTROLS, globalControls } from './server/global-settings/global-settings.mjs';
 import { allocationOfReceipt, explainBalance, feeReport, invoiceByNo, prepareReminders, reportChoices, reprocessReceipts,
     saveAllocation, sendReminders, structureForStudents } from './server/finance/fee-reports.mjs';
 
@@ -38,6 +39,18 @@ const reportFilters = q => ({
     studentId: String(q.get('studentId') || '').trim(), list: String(q.get('list') || '').trim(),
     percent: Number(q.get('percent')) || 0, balanceOnly: q.get('balanceOnly') === '1'
 });
+
+// Global Settings for Manage Finance (owner, 2026-12-01): FINANCE_RECEIPT_BACKDATE_DAYS, FINANCE_MAX_RECEIPT_AMOUNT,
+// FINANCE_DEPOSIT_ACCOUNT_REQUIRED, FINANCE_PROSPECT_RECEIPTING_ENABLED, FINANCE_CASH_BASIS_ENABLED,
+// FINANCE_MANUAL_ALLOCATION_ENABLED, FINANCE_FEE_REMINDERS_ENABLED (the page reads them from GET /finance/controls)
+async function financeControls() {
+    const c = await globalControls().catch(() => DEFAULT_CONTROLS);
+    const on = key => c[key] !== false;
+    return { receiptBackdateDays: Number(c.receiptBackdateDays) || 0, maxReceiptAmount: Number(c.maxReceiptAmount) || 0,
+        depositRequired: on('depositRequired'), prospectReceipting: on('prospectReceipting'), cashBasis: on('cashBasis'),
+        manualAllocation: on('manualAllocation'), feeReminders: on('feeReminders') };
+}
+const daysBefore = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
 
 const DEFAULT_METHODS = [{ code: 'MPESA', name: 'M-Pesa', needsReference: true }, { code: 'BANK', name: 'Bank Deposit / EFT', needsReference: true },
     { code: 'CASH', name: 'Cash', needsReference: false }, { code: 'CHEQUE', name: 'Cheque', needsReference: true }];
@@ -316,6 +329,13 @@ async function recordPayment(session, body) {
     const paidOn = String(body.paidOn || today());
     if (!isDate(paidOn)) throw problem('The payment date is not valid.');
     if (paidOn > today()) throw problem('The payment date cannot be in the future.');
+    const controls = await financeControls();
+    if (controls.receiptBackdateDays && paidOn < daysBefore(today(), controls.receiptBackdateDays)) {
+        throw problem(`The payment date can be at most ${controls.receiptBackdateDays} day${controls.receiptBackdateDays === 1 ? '' : 's'} back (Global Settings FINANCE_RECEIPT_BACKDATE_DAYS).`);
+    }
+    if (controls.maxReceiptAmount && amount > controls.maxReceiptAmount) {
+        throw problem(`One receipt can be at most KES ${controls.maxReceiptAmount.toLocaleString('en-US')} (Global Settings FINANCE_MAX_RECEIPT_AMOUNT).`);
+    }
     const term = text(body.term, 'The semester', { max: 100 });
     const note = text(body.note, 'The narration', { max: 300 });
     const paidBy = text(body.paidBy, 'Fee paid by', { max: 100 });
@@ -326,9 +346,10 @@ async function recordPayment(session, body) {
     const depositText = text(body.depositTo, 'Deposit to', { max: 200 });
     const depositTo = depositText && deposits.find(d => d.label.replace(/\s+/g, ' ').toLowerCase() === depositText.replace(/\s+/g, ' ').toLowerCase());
     if (depositText && !depositTo) throw problem(`Deposit to "${depositText}" is not one of the bank accounts in Fee Setup > Bank Accounts.`);
-    if (!depositTo && deposits.length > 1) throw problem('Choose the bank account the money was deposited to (Deposit to).');
+    if (!depositTo && deposits.length > 1 && controls.depositRequired) throw problem('Choose the bank account the money was deposited to (Deposit to).');
     // Receipting model: Accrual (clears the student's fees) or Cash (income for one Fee Type, not against the fees)
     const model = String(body.receiptingModel || 'ACCRUAL').toUpperCase() === 'CASH' ? 'CASH' : 'ACCRUAL';
+    if (model === 'CASH' && !controls.cashBasis) throw problem('Cash Basis receipting is switched off (Global Settings FINANCE_CASH_BASIS_ENABLED).');
     let incomeFee = '';
     if (model === 'CASH') {
         const wanted = text(body.incomeFee, 'The fee', { max: 100 });
@@ -340,6 +361,7 @@ async function recordPayment(session, body) {
     }
     // Student Receipting or Prospect Receipting (an applicant who pays before admission)
     const prospect = body.payerType === 'prospect';
+    if (prospect && !controls.prospectReceipting) throw problem('Prospect Receipting is switched off (Global Settings FINANCE_PROSPECT_RECEIPTING_ENABLED).');
     let payer;
     if (prospect) {
         const a = await prospectOf(db, body.applicationId);
@@ -411,7 +433,8 @@ async function voidRow(session, table, id, reason) {
 async function postNote(session, body) {
     const db = getPool();
     const type = String(body.type || '').toLowerCase().startsWith('c') ? 'credit' : 'debit';
-    await need(session, 'finance.notes');
+    // separate rights (owner, 2026-12-01): Post Debit Notes / Post Credit Notes
+    await need(session, type === 'credit' ? 'finance.credit' : 'finance.debit');
     let student;
     if (body.studentId) student = await studentOf(db, body.studentId);
     else {
@@ -845,6 +868,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'explain' && b) return send(res, 200, await explainBalance(db, b));
         if (a === 'invoice') return send(res, 200, await invoiceByNo(db, query.get('no')));
         if (a === 'report-choices') return send(res, 200, await reportChoices(db));
+        if (a === 'controls') return send(res, 200, await financeControls());
         /* Reports > Finance Reports (finance-reports.js) */
         // Debtor Listing As At: each student's charged, paid and balance counting only what happened up to that date
         if (a === 'debtors') {
@@ -943,7 +967,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         return send(res, 200, result);
     }
     if (method === 'POST' && a === 'journals-upload') {
-        await need(session, 'finance.notes');
+        await need(session, 'finance.debit', 'finance.credit');   // (each row is checked again: a debit or a credit)
         const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
         const rows = Array.isArray(input.rows) ? input.rows.slice(0, 2000) : [];
         if (!rows.length) throw problem('The file has no rows.');
@@ -981,7 +1005,12 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
     }
     if (method === 'PUT' && a === 'allocation' && b) {
         await need(session, 'finance.allocate');
-        const result = await saveAllocation(db, session, b, await body());
+        const input = await body();
+        // (going back to automatic is always allowed)
+        if (Array.isArray(input.lines) && input.lines.some(l => Number(l.amount) > 0) && !(await financeControls()).manualAllocation) {
+            throw problem('Allocating receipts by hand is switched off (Global Settings FINANCE_MANUAL_ALLOCATION_ENABLED).');
+        }
+        const result = await saveAllocation(db, session, b, input);
         changed(['payments']);
         return send(res, 200, result);
     }
@@ -1000,6 +1029,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
     }
     if (method === 'POST' && a === 'reminders' && b === 'send') {
         await need(session, 'finance.remind');
+        if (!(await financeControls()).feeReminders) throw problem('Sending fee reminders is switched off (Global Settings FINANCE_FEE_REMINDERS_ENABLED).');
         const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
         return send(res, 200, await sendReminders(db, input.items));
     }
