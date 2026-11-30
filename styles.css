@@ -6758,3 +6758,71 @@ tr.stamp-old td { color: #9a8fae; }
     #content-area .fin-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; scrollbar-width: thin; }
     #content-area .fin-tab { flex-shrink: 0; white-space: nowrap; }
 }
+
+/* ---------- Manage Finance > Payments: Receipt tab and Dashboard (owner's example, 2026-12-01) ---------- */
+.fin-rc-title { font-size: 1.05rem; font-weight: 600; color: var(--fewa-ink); margin: 4px 0 10px; }
+.fin-info { background: #eef6fb; border: 1px solid #cfe3f0; color: #2b5b7a; border-radius: var(--fewa-radius-small); padding: 10px 14px; margin: 0 0 14px; font-size: .9rem; }
+.fin-rc-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 20px; align-items: start; }
+.fin-rc-row { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 6px 16px; align-items: start; padding: 7px 0; }
+.fin-rc-row > label { font-weight: 600; color: var(--fewa-ink); padding-top: 8px; font-size: .9rem; }
+.fin-rc-row input, .fin-rc-row select { width: 100%; }
+.fin-rc-section { font-size: .75rem; font-weight: 700; letter-spacing: .08em; color: var(--fewa-muted); border-bottom: 1px solid var(--fewa-line); padding: 14px 0 4px; margin-bottom: 4px; }
+.fin-rc-next { color: #1e8449; display: inline-block; padding-top: 8px; }
+.fin-link { background: none; border: 0; padding: 4px 0; color: #2e6da4; cursor: pointer; font: inherit; font-size: .85rem; display: block; }
+.fin-link:hover { text-decoration: underline; }
+.fin-seg { display: flex; border: 1px solid var(--fewa-field, #cbbbe0); border-radius: var(--fewa-radius-small); overflow: hidden; }
+.fin-seg button { flex: 1; border: 0; background: #fff; padding: 9px 10px; cursor: pointer; font: inherit; font-weight: 600; color: var(--fewa-ink); }
+.fin-seg button + button { border-left: 1px solid var(--fewa-line); }
+.fin-seg button.on { background: #2c55d6; color: #fff; }
+.fin-money { display: flex; }
+.fin-money span { background: #f1edf6; border: 1px solid var(--fewa-field, #cbbbe0); border-right: 0; border-radius: var(--fewa-radius-small) 0 0 var(--fewa-radius-small);
+    padding: 8px 10px; font-weight: 600; font-size: .85rem; color: var(--fewa-ink); }
+.fin-money input { border-top-left-radius: 0; border-bottom-left-radius: 0; flex: 1; min-width: 0; }
+.fin-with-btn { display: flex; gap: 8px; align-items: center; }
+.fin-with-btn select { flex: 1; min-width: 0; }
+.fin-save { background: #1e8449 !important; }
+.fin-rc-side, .fin-dash-card { border: 1px solid var(--fewa-line); border-radius: var(--fewa-radius); padding: 12px 14px; background: #fff; margin-bottom: 14px; min-width: 0; }
+.fin-dash-head { font-weight: 700; color: var(--fewa-ink); font-size: .9rem; border-bottom: 1px solid var(--fewa-line); padding-bottom: 8px; margin-bottom: 8px; }
+.fin-last { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--fewa-line); padding: 8px 2px; cursor: pointer; font: inherit; }
+.fin-last:hover { background: var(--fewa-gold-tint); }
+.fin-last .fin-num { float: right; }
+.fin-last small { color: var(--fewa-muted); }
+.fin-rc-upload { border: 1px solid var(--fewa-line); border-radius: var(--fewa-radius); margin-top: 18px; background: #fff; }
+.fin-rc-upload summary { display: flex; gap: 12px; align-items: center; padding: 12px 16px; cursor: pointer; list-style: none; }
+.fin-rc-upload summary::-webkit-details-marker { display: none; }
+.fin-rc-upload summary::after { content: '\203A'; margin-left: auto; font-size: 1.5rem; color: var(--fewa-muted); transition: transform .15s; }
+.fin-rc-upload[open] summary::after { transform: rotate(90deg); }
+.fin-rc-upload summary small { color: var(--fewa-muted); }
+.fin-xl { width: 26px; height: 26px; border-radius: 4px; background: #1d6f42; color: #fff; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; font-size: .8rem; flex-shrink: 0; }
+.fin-rc-upload-body { padding: 0 16px 14px; }
+.fin-upload-btn { cursor: pointer; display: inline-flex; align-items: center; }
+/* dashboard */
+.fin-dash-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; justify-content: space-between; margin-bottom: 6px; }
+.fin-dash-bar .fin-filter { margin-bottom: 0; }
+.fin-dash-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 0 14px; }
+.fin-bar-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(60px, 1fr) auto; gap: 10px; align-items: center; padding: 5px 0; font-size: .88rem; }
+.fin-bar-label { display: flex; flex-direction: column; min-width: 0; }
+.fin-bar-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fin-bar-label small { color: var(--fewa-muted); }
+.fin-bar { height: 10px; background: #f1edf6; border-radius: 5px; overflow: hidden; }
+.fin-bar i { display: block; height: 100%; background: #5b3a8c; border-radius: 5px; }
+.fin-days { display: flex; gap: 4px; align-items: flex-end; height: 160px; overflow-x: auto; padding-bottom: 2px; }
+.fin-day { flex: 1 0 22px; max-width: 46px; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 4px; }
+.fin-day i { width: 100%; background: #16a085; border-radius: 4px 4px 0 0; display: block; }
+.fin-day small { font-size: 10px; color: var(--fewa-muted); white-space: nowrap; }
+@media (max-width: 900px) {
+    .fin-rc-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+    .fin-rc-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+    .fin-rc-row > label { padding-top: 0; }
+    .fin-dash-grid { grid-template-columns: minmax(0, 1fr); }
+    .fin-seg button { padding: 9px 4px; font-size: .85rem; }
+}
+/* the receipt form's boxes all alike (as the owner's example) */
+.fin-rc-form input:not([type="checkbox"]):not([type="file"]), .fin-rc-form select {
+    box-sizing: border-box; min-height: 36px; padding: 6px 10px; border: 1px solid #cbbbe0; border-radius: 6px; font: inherit; font-size: .9rem;
+    background: #fff; color: var(--fewa-ink); outline: none; }
+.fin-rc-form input:focus, .fin-rc-form select:focus { border-color: #2c55d6; box-shadow: 0 0 0 3px rgba(44, 85, 214, .12); }
+.fin-rc-form .fin-money input { border-radius: 0 6px 6px 0; }
+.fin-rc-form .fin-money span { display: flex; align-items: center; }

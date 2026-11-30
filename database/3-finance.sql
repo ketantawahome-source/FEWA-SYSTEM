@@ -296,3 +296,11 @@ ALTER TABLE finance.list_members ENABLE ROW LEVEL SECURITY;
 
 -- Lists: the course of a list (owner, 2026-11-28; empty = every course of the school)
 ALTER TABLE finance.student_lists ADD COLUMN IF NOT EXISTS course text;
+
+-- Receipting (owner, 2026-12-01): Manage Finance > Payments > Receipt, as the owner's example
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS deposit_to text;            -- Deposit to (bank account of Fee Setup, or CASH OFFICE)
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS paid_by text;               -- Fee paid by (e.g. the parent), empty = the student
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS bank_charges numeric(12,2); -- bank charges on the deposit (not taken off the fees)
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS payer_type text;            -- student, or prospect (an applicant not yet admitted)
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS application_id text;        -- students.applications.id of a prospect's payment
+CREATE INDEX IF NOT EXISTS payments_application ON finance.payments (application_id) WHERE application_id IS NOT NULL;

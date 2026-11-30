@@ -99,6 +99,7 @@ async function statement(db, studentId, forStudent = false) {
                 created_at AS "createdAt", created_by AS "createdBy"
             FROM ${T('charges')} WHERE student_id = $1${hide} ORDER BY created_at, id`, [student.id]),
         db.query(`SELECT id, receipt_no AS "receiptNo", amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note,
+                deposit_to AS "depositTo", paid_by AS "paidBy", bank_charges::float8 AS "bankCharges",
                 voided, void_reason AS "voidReason", created_at AS "createdAt", created_by AS "createdBy"
             FROM ${T('payments')} WHERE student_id = $1${hide} ORDER BY paid_on, created_at, id`, [student.id])]);
     const sum = list => round2(list.filter(r => !r.voided).reduce((total, r) => total + r.amount, 0));
@@ -146,6 +147,117 @@ async function summary(db) {
     };
 }
 
+/* ---------- Payments dashboard (Manage Finance > Payments > Dashboard): what came in between two dates ---------- */
+async function dashboard(db, query) {
+    const now = today();
+    const from = isDate(String(query.get('from'))) ? query.get('from') : now.slice(0, 8) + '01';
+    const to = isDate(String(query.get('to'))) ? query.get('to') : now;
+    if (from > to) throw problem('The From date is after the To date.');
+    const range = `NOT voided AND paid_on BETWEEN $1 AND $2`;
+    const p = T('payments');
+    const [totals, byMethod, byDeposit, byCourse, byDay, byStaff, s] = await Promise.all([
+        db.query(`SELECT coalesce(sum(amount), 0)::float8 AS collected, count(*)::int AS receipts,
+                coalesce(sum(bank_charges), 0)::float8 AS "bankCharges",
+                coalesce(sum(amount) FILTER (WHERE payer_type = 'prospect'), 0)::float8 AS prospects,
+                count(*) FILTER (WHERE payer_type = 'prospect')::int AS "prospectReceipts",
+                count(DISTINCT student_id)::int AS payers
+            FROM ${p} WHERE ${range}`, [from, to]),
+        db.query(`SELECT method AS key, sum(amount)::float8 AS total, count(*)::int AS n FROM ${p} WHERE ${range} GROUP BY method ORDER BY total DESC`, [from, to]),
+        db.query(`SELECT coalesce(nullif(deposit_to, ''), 'Not given') AS key, sum(amount)::float8 AS total, count(*)::int AS n FROM ${p} WHERE ${range}
+            GROUP BY 1 ORDER BY total DESC`, [from, to]),
+        db.query(`SELECT CASE WHEN x.payer_type = 'prospect' THEN 'Prospects (not yet admitted)' ELSE coalesce(nullif(s.admission_course, ''), 'No course') END AS key,
+                sum(x.amount)::float8 AS total, count(*)::int AS n
+            FROM ${p} x LEFT JOIN ${T('students')} s ON s.id = x.student_id WHERE NOT x.voided AND x.paid_on BETWEEN $1 AND $2
+            GROUP BY 1 ORDER BY total DESC`, [from, to]),
+        db.query(`SELECT paid_on::text AS key, sum(amount)::float8 AS total, count(*)::int AS n FROM ${p} WHERE ${range} GROUP BY paid_on ORDER BY paid_on`, [from, to]),
+        db.query(`SELECT coalesce(created_by, '') AS key, sum(amount)::float8 AS total, count(*)::int AS n FROM ${p} WHERE ${range}
+            GROUP BY 1 ORDER BY total DESC LIMIT 10`, [from, to]),
+        summary(db)]);
+    const owing = (await balances(db, '')).filter(b => b.balance > 0).slice(0, 10);
+    const list = r => r.rows.map(x => ({ key: x.key, total: round2(x.total), n: x.n }));
+    const t = totals.rows[0];
+    return {
+        from, to, collected: round2(t.collected), receipts: t.receipts, bankCharges: round2(t.bankCharges), payers: t.payers,
+        prospects: round2(t.prospects), prospectReceipts: t.prospectReceipts,
+        today: s.today, receiptsToday: s.receiptsToday, month: s.month, outstanding: s.outstanding, owing: s.owing, charged: s.charged, collectedAll: s.collected,
+        byMethod: list(byMethod), byDeposit: list(byDeposit), byCourse: list(byCourse), byDay: list(byDay), byStaff: list(byStaff),
+        topOwing: owing.map(b => ({ id: b.id, admNo: b.admNo, name: b.name, course: b.course, balance: b.balance }))
+    };
+}
+
+/* ---------- Upload receipts from Excel: each row is recorded as one payment (as if typed on the Receipt tab) ----------
+   rows: [{ line, admNo, amount, paidOn, method (name or code), reference, depositTo, term, note, paidBy, bankCharges }]
+   Returns one result per row: { line, ok, text }. A row with a problem is skipped; the others are recorded. */
+async function uploadPayments(session, body) {
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (!rows.length) throw problem('The file has no rows to upload.');
+    if (rows.length > 500) throw problem('Upload at most 500 receipts at a time.');
+    const db = getPool();
+    const methods = await paymentMethods(db);
+    const results = [];
+    for (const r of rows) {
+        const line = Number(r.line) || 0;
+        try {
+            const admNo = text(r.admNo, 'AdmNo', { required: true, max: 60 });
+            const { rows: found } = await db.query(`SELECT id FROM ${T('students')} WHERE lower(trim(adm_no)) = lower(trim($1)) LIMIT 2`, [admNo]);
+            if (found.length !== 1) throw problem(`No student with AdmNo ${admNo}.`);
+            const name = String(r.method || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            const how = methods.find(m => m.name.toLowerCase() === name || m.code.toLowerCase() === name.replace(/[^a-z0-9]/g, ''));
+            if (!how) throw problem(`Payment method "${r.method}" is not one of: ${methods.map(m => m.name).join(', ')}.`);
+            const payment = await recordPayment(session, { ...r, studentId: found[0].id, method: how.code, payerType: 'student' });
+            results.push({ line, ok: true, text: `Recorded: receipt ${payment.receiptNo}`, receiptNo: payment.receiptNo });
+        } catch (err) {
+            if (!err.status) throw err;
+            results.push({ line, ok: false, text: err.message });
+        }
+    }
+    return { results, recorded: results.filter(r => r.ok).length };
+}
+
+/* ---------- Receipting: prospects, deposit accounts ---------- */
+const CASH_OFFICE = 'CASH OFFICE (not banked)';
+const PAYMENT_COLUMNS = `id, receipt_no AS "receiptNo", student_id AS "studentId", adm_no AS "admNo", student_name AS "studentName",
+    amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note, deposit_to AS "depositTo", paid_by AS "paidBy",
+    bank_charges::float8 AS "bankCharges", coalesce(payer_type, 'student') AS "payerType", application_id AS "applicationId",
+    voided, void_reason AS "voidReason", created_at AS "createdAt", created_by AS "createdBy"`;
+
+// Where money can be deposited: the active Bank Accounts of Fee Setup ("KCB - 1234567", as Fee Setup names them) and the cash office
+async function depositChoices(db) {
+    const { rows } = await db.query(`SELECT bank_name AS "bankName", account_number AS "accountNumber", coalesce(school, '') AS school
+        FROM ${T('bank_accounts')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' AND coalesce(trim(bank_name), '') <> '' ORDER BY bank_name`);
+    return [...rows.map(r => ({ label: [r.bankName, r.accountNumber].filter(Boolean).join(' - '), school: r.school })), { label: CASH_OFFICE, school: '' }];
+}
+
+const applicationName = a => [a.first_name, a.middle_name, a.last_name].filter(Boolean).join(' ');
+
+// A prospect (an online applicant not yet admitted or rejected) who can pay before admission
+async function prospectOf(db, id) {
+    const { rows } = await db.query(`SELECT id, reference, first_name, middle_name, last_name, status, student_id,
+            coalesce(admission_course, class_applied) AS course FROM ${T('applications')} WHERE id = $1`, [String(id || '')]);
+    if (!rows.length) throw problem('That prospect was not found.', 404);
+    const a = rows[0];
+    if (/^rejected$/i.test(a.status || '')) throw problem('That application was rejected: no payment can be received for it.');
+    if (a.student_id) throw problem('That prospect has been admitted already: choose Student Receipting and find the student.');
+    return a;
+}
+
+/* A prospect's payment is kept under the application until they are admitted; then it moves to the student (checked now and
+   then, so it does not matter how or where the admission was done). */
+let lastLink = 0;
+async function linkAdmittedProspects(db) {
+    if (Date.now() - lastLink < 10000) return;
+    lastLink = Date.now();
+    const { rowCount } = await db.query(`UPDATE ${T('payments')} p SET student_id = s.id, adm_no = s.adm_no, payer_type = 'student'
+        FROM ${T('applications')} a JOIN ${T('students')} s ON s.id = a.student_id
+        WHERE p.application_id = a.id AND p.student_id IS DISTINCT FROM s.id`);
+    if (rowCount) mirrorChanged(['payments']);
+}
+
+async function nextReceiptNo(db) {
+    const { rows: [{ n }] } = await db.query(`SELECT coalesce(max(substring(receipt_no FROM '^REC-([0-9]+)$')::int), 0) + 1 AS n FROM ${T('payments')}`);
+    return 'REC-' + String(n).padStart(5, '0');
+}
+
 /* ---------- Payments ---------- */
 async function recordPayment(session, body) {
     const db = getPool();
@@ -165,21 +277,38 @@ async function recordPayment(session, body) {
     if (!isDate(paidOn)) throw problem('The payment date is not valid.');
     if (paidOn > today()) throw problem('The payment date cannot be in the future.');
     const term = text(body.term, 'The semester', { max: 100 });
-    const note = text(body.note, 'The note', { max: 300 });
-    const student = await studentOf(db, body.studentId);
+    const note = text(body.note, 'The narration', { max: 300 });
+    const paidBy = text(body.paidBy, 'Fee paid by', { max: 100 });
+    const bankCharges = body.bankCharges === '' || body.bankCharges == null ? null : money(body.bankCharges);
+    if (bankCharges !== null && (bankCharges < 0 || bankCharges > amount)) throw problem('Bank charges must be from 0 up to the amount paid.');
+    // Deposit to: one of the bank accounts of Fee Setup or the cash office (required once Fee Setup has bank accounts)
+    const deposits = await depositChoices(db);
+    const depositText = text(body.depositTo, 'Deposit to', { max: 200 });
+    const depositTo = depositText && deposits.find(d => d.label.replace(/\s+/g, ' ').toLowerCase() === depositText.replace(/\s+/g, ' ').toLowerCase());
+    if (depositText && !depositTo) throw problem(`Deposit to "${depositText}" is not one of the bank accounts in Fee Setup > Bank Accounts.`);
+    if (!depositTo && deposits.length > 1) throw problem('Choose the bank account the money was deposited to (Deposit to).');
+    // Student Receipting or Prospect Receipting (an applicant who pays before admission)
+    const prospect = body.payerType === 'prospect';
+    let payer;
+    if (prospect) {
+        const a = await prospectOf(db, body.applicationId);
+        payer = { id: a.id, admNo: a.reference || '', name: applicationName(a), type: 'prospect', applicationId: a.id };
+    } else {
+        const student = await studentOf(db, body.studentId);
+        payer = { id: student.id, admNo: student.adm_no, name: nameOf(student), type: 'student', applicationId: null };
+    }
 
     for (let attempt = 0; ; attempt++) {
         // The next receipt number; two payments at the same moment collide on the unique number, and the second tries again
-        const { rows: [{ n }] } = await db.query(`SELECT coalesce(max(substring(receipt_no FROM '^REC-([0-9]+)$')::int), 0) + 1 AS n FROM ${T('payments')}`);
-        const receiptNo = 'REC-' + String(n).padStart(5, '0');
+        const receiptNo = await nextReceiptNo(db);
         try {
             const { rows } = await db.query(`INSERT INTO ${T('payments')} (id, receipt_no, student_id, adm_no, student_name, amount, method,
-                    reference, paid_on, term, note, created_by)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-                RETURNING id, receipt_no AS "receiptNo", student_id AS "studentId", adm_no AS "admNo", student_name AS "studentName",
-                    amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note, created_at AS "createdAt", created_by AS "createdBy"`,
-                [newId('pay'), receiptNo, student.id, student.adm_no, nameOf(student), amount, method, reference || null, paidOn,
-                    term || null, note || null, session.account.username]);
+                    reference, paid_on, term, note, created_by, deposit_to, paid_by, bank_charges, payer_type, application_id)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                RETURNING ${PAYMENT_COLUMNS}`,
+                [newId('pay'), receiptNo, payer.id, payer.admNo, payer.name, amount, method, reference || null, paidOn,
+                    term || null, note || null, session.account.username, depositTo ? depositTo.label : null, paidBy || null, bankCharges,
+                    payer.type, payer.applicationId]);
             return rows[0];
         } catch (err) {
             if (err.code !== '23505') throw err;
@@ -189,7 +318,7 @@ async function recordPayment(session, body) {
     }
 }
 
-async function paymentsRegister(query) {
+async function paymentsRegister(query, session) {
     const where = ['true'];
     const params = [];
     const add = (sql, value) => { params.push(value); where.push(sql.replace('?', '$' + params.length)); };
@@ -205,10 +334,13 @@ async function paymentsRegister(query) {
     const q = String(query.get('q') || '').trim().toLowerCase();
     if (q) add(`position(? in lower(concat_ws(' ', adm_no, student_name, reference, receipt_no))) > 0`, q);
     if (query.get('voided') !== 'yes') where.push('NOT voided');
-    const { rows } = await getPool().query(`SELECT id, receipt_no AS "receiptNo", student_id AS "studentId", adm_no AS "admNo",
-            student_name AS "studentName", amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note,
-            voided, void_reason AS "voidReason", created_at AS "createdAt", created_by AS "createdBy"
-        FROM ${T('payments')} WHERE ${where.join(' AND ')} ORDER BY paid_on DESC, created_at DESC LIMIT 1000`, params);
+    // Your last receipts (Receipt tab): the ones recorded by the person asking
+    if (query.get('mine') === '1') add('created_by = ?', session.account.username);
+    if (query.get('payer') === 'prospect') where.push(`payer_type = 'prospect'`);
+    const limit = Math.min(1000, Math.max(1, Number(query.get('limit')) || 1000));
+    const order = query.get('mine') === '1' ? 'created_at DESC' : 'paid_on DESC, created_at DESC';
+    const { rows } = await getPool().query(`SELECT ${PAYMENT_COLUMNS}
+        FROM ${T('payments')} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ${limit}`, params);
     return rows;
 }
 
@@ -410,6 +542,8 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
     const query = new URL('http://x' + req.url).searchParams;
     const body = () => readBody(req, SMALL_BODY_BYTES).then(v => (v && typeof v === 'object' ? v : {}));
     const changed = tables => mirrorChanged(tables);
+    // Payments of prospects admitted since: moved to their student record (see linkAdmittedProspects)
+    if (method === 'GET') await linkAdmittedProspects(db).catch(() => { });
 
     // A student's own statement
     if (a === 'my-statement' && method === 'GET') {
@@ -445,7 +579,28 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
                 ORDER BY adm_no LIMIT 10`, [q]);
             return send(res, 200, rows);
         }
-        if (a === 'payments') return send(res, 200, await paymentsRegister(query));
+        if (a === 'payments') return send(res, 200, await paymentsRegister(query, session));
+        if (a === 'dashboard') return send(res, 200, await dashboard(db, query));
+        if (a === 'next-receipt') return send(res, 200, { receiptNo: await nextReceiptNo(db) });
+        if (a === 'deposit-accounts') return send(res, 200, await depositChoices(db));
+        // Prospect Receipting: online applicants not yet admitted or rejected
+        if (a === 'find-prospect') {
+            const q = String(query.get('q') || '').trim().toLowerCase();
+            if (q.length < 2) return send(res, 200, []);
+            const { rows } = await db.query(`SELECT id, reference AS "admNo", concat_ws(' ', first_name, middle_name, last_name) AS name,
+                    coalesce(admission_course, class_applied) AS course, status
+                FROM ${T('applications')}
+                WHERE student_id IS NULL AND coalesce(lower(status), '') NOT IN ('rejected', 'admitted')
+                  AND position($1 in lower(concat_ws(' ', reference, first_name, middle_name, last_name))) > 0
+                ORDER BY reference LIMIT 10`, [q]);
+            return send(res, 200, rows);
+        }
+        if (a === 'prospect' && b) {
+            const p = await prospectOf(db, b);
+            const { rows } = await db.query(`SELECT ${PAYMENT_COLUMNS} FROM ${T('payments')} WHERE application_id = $1 ORDER BY paid_on, created_at`, [p.id]);
+            return send(res, 200, { prospect: { id: p.id, admNo: p.reference, name: applicationName(p), course: p.course, status: p.status },
+                paid: round2(rows.filter(r => !r.voided).reduce((s, r) => s + r.amount, 0)), payments: rows });
+        }
         if (a === 'balances') return send(res, 200, await balances(db, String(query.get('course') || '').trim()));
         if (a === 'student' && b) return send(res, 200, await statement(db, b));
         if (a === 'discounts' && b) return send(res, 200, await discountsFor(db, b));
@@ -463,6 +618,12 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         const payment = await recordPayment(session, await body());
         changed(['payments']);
         return send(res, 200, payment);
+    }
+    if (method === 'POST' && a === 'payments-upload') {
+        await need(session, 'finance.add');
+        const result = await uploadPayments(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
+        if (result.recorded) changed(['payments']);
+        return send(res, 200, result);
     }
     if (method === 'POST' && a === 'payment' && b && c === 'void') {
         await need(session, 'finance.void');
