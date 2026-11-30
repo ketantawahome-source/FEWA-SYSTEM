@@ -21,12 +21,23 @@
      POST   fee-structure-copy               copy a term's fee items to another term      finance.edit
      POST   post-fees                        charge the fee structure to the students     finance.add (preview: true only counts) */
 import { randomBytes } from 'node:crypto';
+import { allocationOfReceipt, explainBalance, feeReport, invoiceByNo, prepareReminders, reportChoices, reprocessReceipts,
+    saveAllocation, sendReminders, structureForStudents } from './server/finance/fee-reports.mjs';
 
 let getPool, T, send, readBody, staffCan, mirrorChanged, SMALL_BODY_BYTES;
 
 export function initFinance(from) {
     ({ getPool, T, send, readBody, staffCan, mirrorChanged, SMALL_BODY_BYTES } = from);
 }
+
+// The filters of the year / course reports and of the reminders (Payments > Report, Send)
+const reportFilters = q => ({
+    course: String(q.get('course') || '').trim(), year: Number(q.get('year')) || 0, intake: String(q.get('intake') || '').trim(),
+    batch: String(q.get('batch') || '').trim(), studentType: String(q.get('studentType') || '').trim(), period: String(q.get('period') || '').trim(), feeType: String(q.get('feeType') || '').trim(),
+    students: ['active', 'inactive', 'all'].includes(q.get('students')) ? q.get('students') : 'active',
+    studentId: String(q.get('studentId') || '').trim(), list: String(q.get('list') || '').trim(),
+    percent: Number(q.get('percent')) || 0, balanceOnly: q.get('balanceOnly') === '1'
+});
 
 const DEFAULT_METHODS = [{ code: 'MPESA', name: 'M-Pesa', needsReference: true }, { code: 'BANK', name: 'Bank Deposit / EFT', needsReference: true },
     { code: 'CASH', name: 'Cash', needsReference: false }, { code: 'CHEQUE', name: 'Cheque', needsReference: true }];
@@ -83,7 +94,7 @@ async function authLimit(session) {
 }
 
 async function studentOf(db, id) {
-    const { rows } = await db.query(`SELECT id, adm_no, first_name, middle_name, last_name, admission_course, active_student
+    const { rows } = await db.query(`SELECT id, adm_no, first_name, middle_name, last_name, admission_course, active_student, "group"
         FROM ${T('students')} WHERE id = $1`, [String(id || '')]);
     if (!rows.length) throw problem('That student was not found.', 404);
     return rows[0];
@@ -100,17 +111,43 @@ async function statement(db, studentId, forStudent = false) {
             FROM ${T('charges')} WHERE student_id = $1${hide} ORDER BY created_at, id`, [student.id]),
         db.query(`SELECT id, receipt_no AS "receiptNo", amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note,
                 deposit_to AS "depositTo", paid_by AS "paidBy", bank_charges::float8 AS "bankCharges",
+                coalesce(receipting_model, 'ACCRUAL') AS "receiptingModel", income_fee AS "incomeFee",
                 voided, void_reason AS "voidReason", created_at AS "createdAt", created_by AS "createdBy"
             FROM ${T('payments')} WHERE student_id = $1${hide} ORDER BY paid_on, created_at, id`, [student.id])]);
     const sum = list => round2(list.filter(r => !r.voided).reduce((total, r) => total + r.amount, 0));
     const charged = sum(charges.rows);
-    const paid = sum(payments.rows);
+    // Cash Basis receipts are income for one fee, not against the fees: listed, but not taken off the balance
+    const paid = sum(payments.rows.filter(p => p.receiptingModel !== 'CASH'));
+    const cashBasis = sum(payments.rows.filter(p => p.receiptingModel === 'CASH'));
     const strip = rows => forStudent ? rows.map(({ createdBy, voidReason, ...rest }) => rest) : rows;
     return {
-        student: { id: student.id, admNo: student.adm_no, name: nameOf(student), course: student.admission_course },
+        student: { id: student.id, admNo: student.adm_no, name: nameOf(student), course: student.admission_course,
+            batch: student.group || '', active: student.active_student !== 'no' },
+        // Who may pay for the student (Receipt > More options > Fee Paid By): the parents / guardian / emergency contact
+        ...(forStudent ? {} : { payers: await payersOf(db, 'students', student.id) }),
         charges: strip(charges.rows), payments: strip(payments.rows),
-        charged, paid, balance: round2(charged - paid) // positive: the student owes; negative: paid in advance
+        charged, paid, cashBasis, balance: round2(charged - paid) // positive: the student owes; negative: paid in advance
     };
+}
+
+// The people on a student's (or an applicant's) record who may pay their fees, as "Name (Relationship)"
+async function payersOf(db, table, id) {
+    const cols = table === 'students'
+        ? `father_first_name, father_last_name, mother_first_name, mother_last_name, guardian_first_name, guardian_last_name,
+           emergency_name, emergency_relationship`
+        : `father_first_name, father_middle_name, father_last_name, mother_first_name, mother_middle_name, mother_last_name`;
+    const { rows: [r] } = await db.query(`SELECT ${cols} FROM ${T(table)} WHERE id = $1`, [id]);
+    if (!r) return [];
+    const name = (...parts) => parts.filter(Boolean).join(' ').trim();
+    const list = table === 'students'
+        ? [[name(r.father_first_name, r.father_last_name), 'Father'], [name(r.mother_first_name, r.mother_last_name), 'Mother'],
+            [name(r.guardian_first_name, r.guardian_last_name), 'Guardian'], [String(r.emergency_name || '').trim(), r.emergency_relationship || 'Emergency contact']]
+        // an application's two contacts (their relationship is in the record's extra fields; shown simply as contacts)
+        : [[name(r.father_first_name, r.father_middle_name, r.father_last_name), 'First contact'],
+            [name(r.mother_first_name, r.mother_middle_name, r.mother_last_name), 'Second contact']];
+    const seen = new Set();
+    return list.filter(([n]) => n).map(([n, rel]) => `${n} (${String(rel).trim()})`)
+        .filter(v => { const k = v.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; });
 }
 
 // Every student who has a charge or a payment, with what they owe (most owing first)
@@ -121,7 +158,8 @@ async function balances(db, course) {
             (coalesce(c.charged, 0) - coalesce(p.paid, 0))::float8 AS balance
         FROM ${T('students')} s
         LEFT JOIN (SELECT student_id, sum(amount) AS charged FROM ${T('charges')} WHERE NOT voided GROUP BY student_id) c ON c.student_id = s.id
-        LEFT JOIN (SELECT student_id, sum(amount) AS paid FROM ${T('payments')} WHERE NOT voided GROUP BY student_id) p ON p.student_id = s.id
+        LEFT JOIN (SELECT student_id, sum(amount) AS paid FROM ${T('payments')} WHERE NOT voided
+            AND coalesce(receipting_model, 'ACCRUAL') <> 'CASH' GROUP BY student_id) p ON p.student_id = s.id
         WHERE (c.student_id IS NOT NULL OR p.student_id IS NOT NULL) AND ($1 = '' OR lower(s.admission_course) = lower($1))
         ORDER BY balance DESC, name LIMIT 5000`, [course]);
     return rows.map(r => ({ ...r, charged: round2(r.charged), paid: round2(r.paid), balance: round2(r.balance) }));
@@ -218,6 +256,7 @@ async function uploadPayments(session, body) {
 const CASH_OFFICE = 'CASH OFFICE (not banked)';
 const PAYMENT_COLUMNS = `id, receipt_no AS "receiptNo", student_id AS "studentId", adm_no AS "admNo", student_name AS "studentName",
     amount::float8 AS amount, method, reference, paid_on AS "paidOn", term, note, deposit_to AS "depositTo", paid_by AS "paidBy",
+    coalesce(receipting_model, 'ACCRUAL') AS "receiptingModel", income_fee AS "incomeFee",
     bank_charges::float8 AS "bankCharges", coalesce(payer_type, 'student') AS "payerType", application_id AS "applicationId",
     voided, void_reason AS "voidReason", created_at AS "createdAt", created_by AS "createdBy"`;
 
@@ -287,6 +326,17 @@ async function recordPayment(session, body) {
     const depositTo = depositText && deposits.find(d => d.label.replace(/\s+/g, ' ').toLowerCase() === depositText.replace(/\s+/g, ' ').toLowerCase());
     if (depositText && !depositTo) throw problem(`Deposit to "${depositText}" is not one of the bank accounts in Fee Setup > Bank Accounts.`);
     if (!depositTo && deposits.length > 1) throw problem('Choose the bank account the money was deposited to (Deposit to).');
+    // Receipting model: Accrual (clears the student's fees) or Cash (income for one Fee Type, not against the fees)
+    const model = String(body.receiptingModel || 'ACCRUAL').toUpperCase() === 'CASH' ? 'CASH' : 'ACCRUAL';
+    let incomeFee = '';
+    if (model === 'CASH') {
+        const wanted = text(body.incomeFee, 'The fee', { max: 100 });
+        if (!wanted) throw problem('Cash Basis: choose the fee the money is income for.');
+        const types = await feeTypeNames(db, '');
+        incomeFee = types.length ? (types.find(f => f.name.trim().toLowerCase() === wanted.toLowerCase()) || {}).name || '' : wanted;
+        if (!incomeFee) throw problem(`"${wanted}" is not an active Fee Type (Manage Finance > Fee Setup > Fee Types).`);
+        incomeFee = incomeFee.trim();
+    }
     // Student Receipting or Prospect Receipting (an applicant who pays before admission)
     const prospect = body.payerType === 'prospect';
     let payer;
@@ -303,12 +353,13 @@ async function recordPayment(session, body) {
         const receiptNo = await nextReceiptNo(db);
         try {
             const { rows } = await db.query(`INSERT INTO ${T('payments')} (id, receipt_no, student_id, adm_no, student_name, amount, method,
-                    reference, paid_on, term, note, created_by, deposit_to, paid_by, bank_charges, payer_type, application_id)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+                    reference, paid_on, term, note, created_by, deposit_to, paid_by, bank_charges, payer_type, application_id,
+                    receipting_model, income_fee)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
                 RETURNING ${PAYMENT_COLUMNS}`,
                 [newId('pay'), receiptNo, payer.id, payer.admNo, payer.name, amount, method, reference || null, paidOn,
                     term || null, note || null, session.account.username, depositTo ? depositTo.label : null, paidBy || null, bankCharges,
-                    payer.type, payer.applicationId]);
+                    payer.type, payer.applicationId, model, incomeFee || null]);
             return rows[0];
         } catch (err) {
             if (err.code !== '23505') throw err;
@@ -351,6 +402,76 @@ async function voidRow(session, table, id, reason) {
     const { rowCount } = await getPool().query(`UPDATE ${T(table)} SET voided = true, void_reason = $2, voided_at = now(), voided_by = $3
         WHERE id = $1 AND NOT voided`, [id, reason, session.account.username]);
     if (!rowCount) throw problem('It was not found, or it was already reversed.', 404);
+}
+
+/* ---------- Invoice tab (owner's example, 2026-12-01): debit / credit notes, journals, reversing invoices and receipts ----------
+   A debit note adds to a student's balance, a credit note reduces it; both are charges (source debit-note / credit-note) with
+   the fee (Fee Type, and optionally one of its vote heads), the period, the reason and, from a journal, the effective date. */
+async function postNote(session, body) {
+    const db = getPool();
+    const type = String(body.type || '').toLowerCase().startsWith('c') ? 'credit' : 'debit';
+    await need(session, type === 'credit' ? 'finance.edit' : 'finance.add');
+    let student;
+    if (body.studentId) student = await studentOf(db, body.studentId);
+    else {
+        const admNo = text(body.admNo, 'The registration number', { required: true, max: 60 });
+        const { rows } = await db.query(`SELECT id FROM ${T('students')} WHERE lower(trim(adm_no)) = lower(trim($1)) LIMIT 2`, [admNo]);
+        if (rows.length !== 1) throw problem(`No student with AdmNo ${admNo}.`);
+        student = await studentOf(db, rows[0].id);
+    }
+    const wanted = text(body.feeType, 'The fee type', { required: true, max: 100 });
+    const types = await feeTypeNames(db, '');
+    const fee = types.length ? (types.find(t => t.name.trim().toLowerCase() === wanted.toLowerCase()) || {}).name : wanted;
+    if (!fee) throw problem(`"${wanted}" is not an active Fee Type (Fee Setup > Fee Types).`);
+    const sub = text(body.subFee, 'The sub fee type', { max: 100 });
+    if (sub) {
+        const { rows } = await db.query(`SELECT 1 FROM ${T('vote_heads')} WHERE lower(trim(name)) = lower(trim($1)) AND lower(trim(coalesce(fee_type, ''))) = lower(trim($2))`, [sub, fee]);
+        if (!rows.length) throw problem(`"${sub}" is not a vote head of ${fee} (Fee Setup > VoteHeads).`);
+    }
+    const amount = money(body.amount);
+    if (amount <= 0 || amount > MAX_AMOUNT) throw problem('Enter an amount more than zero.');
+    const term = text(body.term, 'The period', { max: 100 });
+    const reason = text(body.reason, 'The reason', { required: true, max: 300 });
+    if (reason.length < 3) throw problem('Say why this note is posted (the reason).');
+    const when = String(body.date || '').trim();
+    if (when && (!isDate(when) || when > today())) throw problem('The effective date is not valid (it cannot be in the future).');
+    const { rows } = await db.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, reason, created_by, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::date::timestamptz, now())) RETURNING id`,
+        [newId('chg'), student.id, student.adm_no, term || null, fee.trim() + (sub ? ' - ' + sub : ''), type === 'credit' ? -amount : amount,
+            type + '-note', reason, session.account.username, when || null]);
+    return { id: rows[0].id, type, amount, student: nameOf(student), admNo: student.adm_no };
+}
+
+// An invoice (INV-<AdmNo>-S<n>) reversed: every fee (positive charge) of that student in that semester is reversed
+async function reverseInvoice(session, body) {
+    const m = String(body.no || '').trim().match(/^INV-(.+)-S(\d{1,2})$/i);
+    if (!m) throw problem('An invoice number looks like INV-<AdmNo>-S<semester>, e.g. INV-HD01/001/2026-S1.');
+    const reason = text(body.reason, 'The reason', { required: true, max: 300 });
+    if (reason.length < 3) throw problem('Give a reason for reversing it.');
+    const { rows: [s] } = await getPool().query(`SELECT id FROM ${T('students')} WHERE upper(trim(adm_no)) = upper(trim($1)) LIMIT 1`, [m[1]]);
+    if (!s) throw problem(`No student with AdmNo ${m[1]}.`, 404);
+    const { rows } = await getPool().query(`UPDATE ${T('charges')} SET voided = true, void_reason = $3, voided_at = now(), voided_by = $4
+        WHERE student_id = $1 AND upper(coalesce(term, '')) = $2 AND amount > 0 AND NOT voided RETURNING amount::float8 AS amount`,
+        [s.id, 'SEMESTER ' + Number(m[2]), reason, session.account.username]);
+    if (!rows.length) throw problem('That invoice has no fees left to reverse (already reversed, or none).', 404);
+    return { reversed: rows.length, total: round2(rows.reduce((t, r) => t + r.amount, 0)) };
+}
+
+// Reverse many receipts: rows [{ line, receiptNo, reason }]; check = only say what would happen
+async function reverseReceipts(session, body) {
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+    if (!rows.length) throw problem('The file has no rows.');
+    const results = [];
+    for (const r of rows) {
+        const no = String(r.receiptNo || '').trim(), reason = String(r.reason || '').trim();
+        const { rows: [p] } = await getPool().query(`SELECT id, receipt_no, student_name, amount::float8 AS amount, voided FROM ${T('payments')} WHERE upper(receipt_no) = upper($1)`, [no]);
+        if (!p) { results.push({ line: r.line, ok: false, text: `No receipt ${no}` }); continue; }
+        if (p.voided) { results.push({ line: r.line, ok: false, text: `${p.receipt_no} was already reversed` }); continue; }
+        if (reason.length < 3) { results.push({ line: r.line, ok: false, text: 'The reason is missing' }); continue; }
+        if (!body.check) await voidRow(session, 'payments', p.id, reason);
+        results.push({ line: r.line, ok: true, text: `${p.receipt_no} ${p.student_name} KES ${p.amount.toLocaleString('en-US')}: ${body.check ? 'will be reversed' : 'reversed'}` });
+    }
+    return { results, ok: results.filter(x => x.ok).length, checked: !!body.check };
 }
 
 /* ---------- Charges and the fee structure ---------- */
@@ -445,7 +566,9 @@ async function payDetailsFor(db, studentId) {
     const [{ rows: methods }, { rows: banks }] = await Promise.all([
         db.query(`SELECT school, payment_method AS "method", bank_account AS "bankAccount", pay_number AS "payNumber", account_format AS "accountFormat"
             FROM ${T('school_payment_methods')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY payment_method`),
-        db.query(`SELECT bank_name AS "bankName", branch, account_name AS "accountName", account_number AS "accountNumber" FROM ${T('bank_accounts')}`)
+        db.query(`SELECT bank_name AS "bankName", branch, account_name AS "accountName", account_number AS "accountNumber", coalesce(school, '') AS school,
+                coalesce(pay_number, '') AS "payNumber", coalesce(account_format, '') AS "accountFormat"
+            FROM ${T('bank_accounts')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE'`)
     ]);
     // Names compared ignoring case and extra spaces ("School of  Cosmetology")
     const key = v => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -455,14 +578,21 @@ async function payDetailsFor(db, studentId) {
        (School Payment Methods keeps one row per method, so the same bank would otherwise be listed again and again).
        An M-Pesa row without a paybill number says nothing to the student, so it is left out. */
     const out = [], seen = new Map();
+    const mpesaLine = (payNumber, accountFormat, method) => {
+        const id = 'mpesa|' + payNumber + '|' + key(accountFormat);
+        if (!seen.has(id)) { seen.set(id, true); out.push({ kind: 'mpesa', method: method || 'M-Pesa', payNumber, accountFormat: accountFormat || '' }); }
+    };
+    // The Paybill / Till set on a bank account of the student's school (Fee Setup > Bank Accounts)
+    for (const b of banks.filter(b => b.payNumber && (!key(b.school) || !mine || key(b.school) === mine))) mpesaLine(b.payNumber, b.accountFormat);
+    const bankOf = label => banks.find(b => key([b.bankName, b.accountNumber].filter(Boolean).join(' - ')) === key(label));
     for (const m of methods.filter(m => !key(m.school) || !mine || key(m.school) === mine)) {
         if (isMpesa(m.method)) {
-            if (!m.payNumber) continue;
-            const id = 'mpesa|' + m.payNumber + '|' + key(m.accountFormat);
-            if (!seen.has(id)) { seen.set(id, true); out.push({ kind: 'mpesa', method: m.method, payNumber: m.payNumber, accountFormat: m.accountFormat || '' }); }
+            // (older rows kept the paybill on the School Payment Method itself)
+            const b = bankOf(m.bankAccount) || {};
+            if (m.payNumber || b.payNumber) mpesaLine(m.payNumber || b.payNumber, m.payNumber ? m.accountFormat : b.accountFormat, m.method);
             continue;
         }
-        const bank = banks.find(b => key([b.bankName, b.accountNumber].filter(Boolean).join(' - ')) === key(m.bankAccount));
+        const bank = bankOf(m.bankAccount);
         if (!bank || !bank.accountNumber) continue;
         const id = 'bank|' + key(bank.accountNumber);
         if (!seen.has(id)) {
@@ -473,6 +603,122 @@ async function payDetailsFor(db, studentId) {
         seen.get(id).methods.push(m.method);
     }
     return out;
+}
+
+/* ---------- Fee structure per class (owner's example, 2026-12-01): a grid of every Fee Type x the periods of one year ----------
+   YEAR n = SEMESTER 3n-2, 3n-1, 3n (Period 1, 2, 3); a short course has one period (SEMESTER 1, the whole course).
+   An empty box = that fee is not in that period (its row is removed). Amounts replace the class's current structure. */
+const yearTerms = (year, short) => short ? ['SEMESTER 1'] : [1, 2, 3].map(i => `SEMESTER ${(Math.max(1, Number(year) || 1) - 1) * 3 + i}`);
+
+// scope: { batch, studentType, cohort, cohortFilter } ('' = everyone): the grid shows and saves the amounts of exactly that scope
+const SCOPE_SQL = `lower(batch) = lower($2) AND lower(student_type) = lower($3) AND lower(cohort) = lower($4) AND lower(cohort_filter) = lower($5)`;
+const scopeOf = b => ({ batch: String(b.batch || '').trim(), studentType: String(b.studentType || '').trim(), cohort: String(b.cohort || '').trim(),
+    cohortFilter: ['NEW STUDENTS', 'CONTINUING STUDENTS'].includes(String(b.cohortFilter || '').toUpperCase()) ? String(b.cohortFilter).toUpperCase() : '' });
+
+async function feeGrid(db, course, year, short, scope = scopeOf({})) {
+    if (!course) throw problem('Choose the course.');
+    const terms = yearTerms(year, short);
+    const [types, rows, classes] = await Promise.all([
+        db.query(`SELECT fee_name AS name, coalesce(income_class, '') AS "incomeClass", coalesce(trim(applies_to), '') AS "appliesTo" FROM ${T('fee_types')}
+            WHERE coalesce(trim(fee_name), '') <> '' AND upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY priority NULLS LAST, fee_name`),
+        db.query(`SELECT item, term, amount::float8 AS amount FROM ${T('fee_structure')} WHERE lower(course) = lower($1) AND ${SCOPE_SQL}`,
+            [course, scope.batch, scope.studentType, scope.cohort, scope.cohortFilter]),
+        db.query(`SELECT DISTINCT upper(trim(item)) AS v FROM ${T('finance_lists')} WHERE upper(coalesce(list_name, '')) = 'INCOME CLASS' AND coalesce(trim(item), '') <> ''`).catch(() => ({ rows: [] }))]);
+    const mine = String(course).trim().toLowerCase();
+    const fees = types.rows.filter(t => !t.appliesTo || t.appliesTo.toLowerCase() === mine);
+    const amounts = {};
+    for (const r of rows.rows) {
+        if (!terms.some(t => t.toLowerCase() === String(r.term).toLowerCase())) continue;
+        const fee = fees.find(f => f.name.trim().toLowerCase() === String(r.item).trim().toLowerCase());
+        const key = fee ? fee.name : r.item;   // an older free-typed item still shows (as its own row)
+        (amounts[key] = amounts[key] || {})[terms.find(t => t.toLowerCase() === String(r.term).toLowerCase())] = r.amount;
+    }
+    const extra = Object.keys(amounts).filter(k => !fees.some(f => f.name === k)).map(name => ({ name, incomeClass: '', old: true }));
+    return { course, terms, fees: [...fees.map(f => ({ name: f.name, incomeClass: f.incomeClass })), ...extra], amounts,
+        incomeClasses: [...new Set(['DEFAULT', ...classes.rows.map(r => r.v), ...types.rows.map(t => t.incomeClass.toUpperCase()).filter(Boolean)])] };
+}
+
+// Saves one class's grid (and the same amounts for each course in "Replicate for"); returns what changed
+async function saveFeeGrid(session, body) {
+    const db = getPool();
+    const course = text(body.course, 'The course', { required: true, max: 200 });
+    const terms = yearTerms(body.year, body.short === true);
+    const scope = scopeOf(body);
+    const targets = [course, ...(Array.isArray(body.replicateFor) ? body.replicateFor : []).map(c => String(c || '').trim()).filter(Boolean)]
+        .filter((c, i, all) => all.findIndex(x => x.toLowerCase() === c.toLowerCase()) === i).slice(0, 50);
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 300) : [];
+    const types = await feeTypeNames(db, '');
+    const mayClass = await staffCan(session, 'finance.setup');
+    let added = 0, changedCount = 0, removed = 0, classes = 0;
+    const client = await db.connect();
+    try {
+        await client.query('BEGIN');
+        for (const r of rows) {
+            const wanted = text(r.item, 'The fee', { required: true, max: 100 });
+            const fee = types.find(t => t.name.trim().toLowerCase() === wanted.toLowerCase());
+            for (const target of targets) {
+                // only the periods sent are touched (an upload row names one period; the grid sends all of its periods)
+                for (const term of terms.filter(t => r.amounts && Object.prototype.hasOwnProperty.call(r.amounts, t))) {
+                    const raw = r.amounts[term];
+                    if (raw === '' || raw == null) {
+                        removed += (await client.query(`DELETE FROM ${T('fee_structure')} WHERE lower(course) = lower($1) AND lower(term) = lower($6) AND lower(item) = lower($7) AND ${SCOPE_SQL}`,
+                            [target, scope.batch, scope.studentType, scope.cohort, scope.cohortFilter, term, wanted])).rowCount;
+                        continue;
+                    }
+                    if (!fee) throw problem(`"${wanted}" is not an active Fee Type (Fee Setup > Fee Types).`);
+                    const amount = money(raw);
+                    if (amount < 0 || amount > MAX_AMOUNT) throw problem(`${fee.name} (${term}): the amount is not valid.`);
+                    const { rows: [res] } = await client.query(`INSERT INTO ${T('fee_structure')} (id, course, term, item, amount, created_by, batch, student_type, cohort, cohort_filter)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                        ON CONFLICT (lower(course), lower(term), lower(item), lower(batch), lower(student_type), lower(cohort), lower(cohort_filter)) DO UPDATE SET amount = EXCLUDED.amount
+                        WHERE ${T('fee_structure')}.amount IS DISTINCT FROM EXCLUDED.amount
+                        RETURNING (xmax = 0) AS inserted`, [newId('fee'), target, term, fee.name.trim(), amount, session.account.username,
+                            scope.batch, scope.studentType, scope.cohort, scope.cohortFilter]);
+                    if (res) { if (res.inserted) added++; else changedCount++; }
+                }
+            }
+            // Income Class belongs to the Fee Type (Fee Setup): changed here only with the Edit Fee Setup right
+            const cls = String(r.incomeClass || '').trim().toUpperCase();
+            if (fee && mayClass && cls && cls !== 'DEFAULT') {
+                classes += (await client.query(`UPDATE ${T('fee_types')} SET income_class = $2, updated_at = now(), updated_by = $3
+                    WHERE lower(trim(fee_name)) = lower(trim($1)) AND upper(coalesce(income_class, '')) IS DISTINCT FROM $2`, [fee.name, cls, session.account.username])).rowCount;
+            }
+        }
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => { });
+        throw err;
+    } finally {
+        client.release();
+    }
+    return { added, changed: changedCount, removed, classes, courses: targets };
+}
+
+/* Upload fee structures from Excel: one fee per row { line, course, fee, period, amount }; the amounts replace the class's
+   current amounts for those fees and periods (rows with a problem are skipped and listed) */
+async function uploadFeeStructure(session, body) {
+    const rows = Array.isArray(body.rows) ? body.rows.slice(0, 2000) : [];
+    if (!rows.length) throw problem('The file has no rows.');
+    const db = getPool();
+    const { rows: courses } = await db.query(`SELECT name, extra->>'labelSuffix' AS suffix FROM ${T('courses')}`);
+    const courseNames = courses.map(c => c.suffix ? `${c.name} (${c.suffix})` : c.name);
+    const results = [];
+    for (const r of rows) {
+        try {
+            const course = courseNames.find(c => c.toLowerCase().replace(/\s+/g, ' ') === String(r.course || '').trim().toLowerCase().replace(/\s+/g, ' '));
+            if (!course) throw problem(`Course "${r.course}" is not in Settings > Courses.`);
+            const term = String(r.period || '').trim().toUpperCase().replace(/^(\d+)$/, 'SEMESTER $1');
+            if (!/^SEMESTER \d{1,2}$/.test(term)) throw problem(`Period "${r.period}" should look like SEMESTER 1.`);
+            if (r.amount === '' || r.amount == null) throw problem('The amount is empty.');
+            await saveFeeGrid(session, { course, year: Math.ceil(Number(term.slice(9)) / 3), rows: [{ item: r.fee, amounts: { [term]: r.amount } }],
+                batch: r.batch, studentType: r.studentType, cohort: r.cohort, cohortFilter: r.cohortFilter });
+            results.push({ line: r.line, ok: true, text: `${course}: ${r.fee} ${term} saved` });
+        } catch (err) {
+            if (!err.status) throw err;
+            results.push({ line: r.line, ok: false, text: err.message });
+        }
+    }
+    return { results, saved: results.filter(r => r.ok).length };
 }
 
 async function addFeeItem(session, body) {
@@ -493,8 +739,8 @@ async function copyTerm(session, body) {
     const from = text(body.fromTerm, 'The semester to copy from', { required: true, max: 100 });
     const to = text(body.toTerm, 'The semester to copy to', { required: true, max: 100 });
     if (from.toLowerCase() === to.toLowerCase()) throw problem('Choose two different semesters.');
-    const { rowCount } = await getPool().query(`INSERT INTO ${T('fee_structure')} (id, course, term, item, amount, created_by)
-        SELECT 'fee-' || gen_random_uuid()::text, course, $2, item, amount, $3 FROM ${T('fee_structure')} WHERE lower(term) = lower($1)
+    const { rowCount } = await getPool().query(`INSERT INTO ${T('fee_structure')} (id, course, term, item, amount, created_by, batch, student_type, cohort, cohort_filter)
+        SELECT 'fee-' || gen_random_uuid()::text, course, $2, item, amount, $3, batch, student_type, cohort, cohort_filter FROM ${T('fee_structure')} WHERE lower(term) = lower($1)
         ON CONFLICT DO NOTHING`, [from, to, session.account.username]);
     return { copied: rowCount };
 }
@@ -507,13 +753,15 @@ async function postFees(session, body) {
     const client = await getPool().connect();
     try {
         await client.query('BEGIN');
+        // the most specific fee structure line of each fee for each student (batch, group, cohort: structureForStudents)
         const { rows } = await client.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by)
             SELECT 'chg-' || gen_random_uuid()::text, s.id, s.adm_no, f.term, f.item, f.amount, 'structure', $3
-            FROM ${T('students')} s
-            JOIN ${T('fee_structure')} f ON lower(f.course) = lower(s.admission_course) AND lower(f.term) = lower($1)
+            FROM (${structureForStudents('$1', `coalesce(s.active_student, 'yes') <> 'no' AND ($2 = '' OR lower(s.admission_course) = lower($2))
+                AND ($4 = '' OR lower(trim(s."group")) = lower(trim($4))) AND ($5 = '' OR s.id = $5)`)}) f
+            JOIN ${T('students')} s ON s.id = f.student_id
             LEFT JOIN ${T('fee_types')} ft ON lower(trim(ft.fee_name)) = lower(trim(f.item))
                 AND (coalesce(trim(ft.applies_to), '') = '' OR lower(trim(ft.applies_to)) = lower(trim(s.admission_course)))
-            WHERE coalesce(s.active_student, 'yes') <> 'no' AND ($2 = '' OR lower(s.admission_course) = lower($2))
+            WHERE true
               AND (ft.id IS NULL OR (
                     upper(coalesce(ft.status, 'ACTIVE')) <> 'INACTIVE'                      -- an inactive Fee Type is not charged
                     AND upper(coalesce(ft.optional_fee, 'N')) NOT LIKE 'Y%'                 -- an optional fee is added by hand
@@ -521,9 +769,12 @@ async function postFees(session, body) {
                         SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided
                             AND lower(c.description) = lower(f.item) AND lower(coalesce(c.term, '')) <> lower(f.term)))))
             ON CONFLICT DO NOTHING
-            RETURNING student_id, amount::float8 AS amount`, [term, course, session.account.username]);
+            RETURNING student_id, adm_no, description, amount::float8 AS amount`,
+            [term, course, session.account.username, text(body.batch, 'The batch', { max: 200 }), text(body.studentId, 'The student', { max: 100 })]);
         await client.query(body.preview ? 'ROLLBACK' : 'COMMIT');
         return {
+            // (the preview lists who would be billed what)
+            lines: body.preview ? rows.slice(0, 500).map(r => ({ admNo: r.adm_no, fee: r.description, amount: round2(r.amount) })) : undefined,
             preview: !!body.preview, charges: rows.length, students: new Set(rows.map(r => r.student_id)).size,
             total: round2(rows.reduce((sum, r) => sum + r.amount, 0))
         };
@@ -560,8 +811,9 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         const term = String(query.get('term') || '').trim();
         const { rows: [st] } = await db.query(`SELECT admission_course AS course FROM ${T('students')} WHERE id = $1`, [session.studentId]);
         if (!st) throw forbidden();
-        const { rows } = await db.query(`SELECT item, amount::float8 AS amount FROM ${T('fee_structure')}
-            WHERE course = $1 AND upper(term) = upper($2) ORDER BY item`, [st.course || '', term]);
+        // the student's own lines (their batch, group, cohort: structureForStudents)
+        const { rows } = await db.query(`SELECT item, amount::float8 AS amount FROM (${structureForStudents('$2', 's.id = $1')}) x ORDER BY item`,
+            [session.studentId, term]);
         return send(res, 200, { course: st.course || '', term, items: rows, total: round2(rows.reduce((t, r) => t + Number(r.amount || 0), 0)) });
     }
     if (session.kind !== 'staff') throw forbidden();
@@ -580,6 +832,20 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             return send(res, 200, rows);
         }
         if (a === 'payments') return send(res, 200, await paymentsRegister(query, session));
+        // Allocate / Report / Send (server/finance/fee-reports.mjs)
+        if (a === 'allocation') return send(res, 200, await allocationOfReceipt(db, query.get('receipt')));
+        if (a === 'explain' && b) return send(res, 200, await explainBalance(db, b));
+        if (a === 'invoice') return send(res, 200, await invoiceByNo(db, query.get('no')));
+        if (a === 'report-choices') return send(res, 200, await reportChoices(db));
+        // Invoice > Debit and credit notes: the vote heads of each fee type (the Sub fee type box)
+        if (a === 'vote-heads') {
+            const { rows } = await db.query(`SELECT trim(name) AS name, trim(coalesce(fee_type, '')) AS "feeType" FROM ${T('vote_heads')}
+                WHERE coalesce(trim(name), '') <> '' AND upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY priority NULLS LAST, name`);
+            return send(res, 200, rows);
+        }
+        if (a === 'fee-grid') return send(res, 200, await feeGrid(db, String(query.get('course') || '').trim(), query.get('year'), query.get('short') === '1',
+            scopeOf(Object.fromEntries(query))));
+        if (a === 'fee-report' && b) return send(res, 200, await feeReport(db, b, reportFilters(query)));
         if (a === 'dashboard') return send(res, 200, await dashboard(db, query));
         if (a === 'next-receipt') return send(res, 200, { receiptNo: await nextReceiptNo(db) });
         if (a === 'deposit-accounts') return send(res, 200, await depositChoices(db));
@@ -599,6 +865,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             const p = await prospectOf(db, b);
             const { rows } = await db.query(`SELECT ${PAYMENT_COLUMNS} FROM ${T('payments')} WHERE application_id = $1 ORDER BY paid_on, created_at`, [p.id]);
             return send(res, 200, { prospect: { id: p.id, admNo: p.reference, name: applicationName(p), course: p.course, status: p.status },
+                payers: await payersOf(db, 'applications', p.id),
                 paid: round2(rows.filter(r => !r.voided).reduce((s, r) => s + r.amount, 0)), payments: rows });
         }
         if (a === 'balances') return send(res, 200, await balances(db, String(query.get('course') || '').trim()));
@@ -607,7 +874,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'payment-methods') return send(res, 200, await paymentMethods(db));
         if (a === 'fee-types') return send(res, 200, await feeTypeNames(db, ''));
         if (a === 'fee-structure') {
-            const { rows } = await db.query(`SELECT id, course, term, item, amount::float8 AS amount FROM ${T('fee_structure')}
+            const { rows } = await db.query(`SELECT id, course, term, item, amount::float8 AS amount, batch, student_type AS "studentType", cohort, cohort_filter AS "cohortFilter" FROM ${T('fee_structure')}
                 ORDER BY course, term, created_at, id`);
             return send(res, 200, rows);
         }
@@ -618,6 +885,72 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         const payment = await recordPayment(session, await body());
         changed(['payments']);
         return send(res, 200, payment);
+    }
+    if (method === 'POST' && a === 'note') {
+        const result = await postNote(session, await body());   // (postNote checks the right: debit = add, credit = edit)
+        changed(['charges']);
+        return send(res, 200, result);
+    }
+    if (method === 'POST' && a === 'journals-upload') {
+        await need(session, 'finance.add');
+        const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
+        const rows = Array.isArray(input.rows) ? input.rows.slice(0, 2000) : [];
+        if (!rows.length) throw problem('The file has no rows.');
+        const results = [];
+        for (const r of rows) {
+            try { const n = await postNote(session, r); results.push({ line: r.line, ok: true, text: `${n.type === 'credit' ? 'Credit' : 'Debit'} note posted for ${n.admNo}` }); }
+            catch (err) { if (!err.status) throw err; results.push({ line: r.line, ok: false, text: err.message }); }
+        }
+        if (results.some(r => r.ok)) changed(['charges']);
+        return send(res, 200, { results, posted: results.filter(r => r.ok).length });
+    }
+    if (method === 'POST' && a === 'invoice-reverse') {
+        await need(session, 'finance.void');
+        const result = await reverseInvoice(session, await body());
+        changed(['charges']);
+        return send(res, 200, result);
+    }
+    if (method === 'POST' && a === 'receipts-reverse') {
+        await need(session, 'finance.void');
+        const result = await reverseReceipts(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
+        if (!result.checked && result.ok) changed(['payments']);
+        return send(res, 200, result);
+    }
+    if (method === 'PUT' && a === 'fee-grid') {
+        await need(session, 'finance.edit');
+        const result = await saveFeeGrid(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
+        changed(['fee_structure', 'fee_types']);
+        return send(res, 200, result);
+    }
+    if (method === 'POST' && a === 'fee-structure-upload') {
+        await need(session, 'finance.edit');
+        const result = await uploadFeeStructure(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
+        if (result.saved) changed(['fee_structure']);
+        return send(res, 200, result);
+    }
+    if (method === 'PUT' && a === 'allocation' && b) {
+        await need(session, 'finance.edit');
+        const result = await saveAllocation(db, session, b, await body());
+        changed(['payments']);
+        return send(res, 200, result);
+    }
+    if (method === 'POST' && a === 'reprocess' && b) {
+        await need(session, 'finance.edit');
+        const result = await reprocessReceipts(db, session, b);
+        if (result.fixed) changed(['payments']);
+        return send(res, 200, result);
+    }
+    if (method === 'POST' && a === 'reminders' && b === 'prepare') {
+        await need(session, ...READ);
+        const input = await body();
+        const { rows: [org] } = await db.query(`SELECT data FROM ${T('settings')} WHERE key = 'organization'`).catch(() => ({ rows: [] }));
+        return send(res, 200, await prepareReminders(db, { ...reportFilters(new URLSearchParams(input.filters || {})), ...input },
+            (org && org.data && org.data.collegeName) || 'FEWA Beauty & Fashion College'));
+    }
+    if (method === 'POST' && a === 'reminders' && b === 'send') {
+        await need(session, 'finance.edit');
+        const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
+        return send(res, 200, await sendReminders(db, input.items));
     }
     if (method === 'POST' && a === 'payments-upload') {
         await need(session, 'finance.add');

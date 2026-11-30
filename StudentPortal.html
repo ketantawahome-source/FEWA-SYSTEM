@@ -15,7 +15,7 @@
     <script src="school-data.js"></script>
     <script src="notify.js"></script>
     <script>requireStudentLogin();</script>
-    <link rel="stylesheet" href="styles.css?v=20261201b">
+    <link rel="stylesheet" href="styles.css?v=20261201g">
     <style>
         /* Unit Registration (online) */
         .reg-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -140,7 +140,8 @@
             }
             const standing = f.balance > 0 ? `You owe <b>${money(f.balance)}</b>.` : f.balance < 0 ? `You have paid <b>${money(-f.balance)}</b> in advance.` : 'Your fees are fully paid.';
             const lines = [...f.charges.map(c => ({ at: c.createdAt, text: c.description + (c.term ? ` (${c.term})` : ''), debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0 })),
-                ...f.payments.map(p => ({ at: p.paidOn, text: `Payment ${p.receiptNo} - ${METHOD_NAMES[p.method] || p.method}${p.reference ? ' (' + p.reference + ')' : ''}`, debit: 0, credit: p.amount }))]
+                // (a Cash Basis receipt is income for one fee, not a fee payment: it is not on the fee statement)
+                ...f.payments.filter(p => p.receiptingModel !== 'CASH').map(p => ({ at: p.paidOn, text: `Payment ${p.receiptNo} - ${METHOD_NAMES[p.method] || p.method}${p.reference ? ' (' + p.reference + ')' : ''}`, debit: 0, credit: p.amount }))]
                 .sort((a, b) => String(a.at).localeCompare(String(b.at)));
             let running = 0;
             return `<dl class="detail-grid">

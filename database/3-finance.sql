@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS finance.fee_structure (
     created_at  timestamptz NOT NULL DEFAULT now(),
     created_by  text
 );
-CREATE UNIQUE INDEX IF NOT EXISTS fee_structure_once ON finance.fee_structure (lower(course), lower(term), lower(item));
+-- (the unique index of the fee structure is at the end of this file: fee_structure_scope, which also has batch, group and cohort)
 COMMENT ON TABLE finance.fee_structure IS 'Manage Finance > Fee Structure: the fee items of a course in a term.';
 
 
@@ -304,3 +304,27 @@ ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS bank_charges numeric(12,2)
 ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS payer_type text;            -- student, or prospect (an applicant not yet admitted)
 ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS application_id text;        -- students.applications.id of a prospect's payment
 CREATE INDEX IF NOT EXISTS payments_application ON finance.payments (application_id) WHERE application_id IS NOT NULL;
+-- Receipting model (owner's example, 2026-12-01): ACCRUAL (default) = the payment clears the student's fees;
+-- CASH = booked as income for one fee (income_fee, a Fee Type) and does not reduce the student's fee balance
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS receipting_model text;
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS income_fee text;
+-- Allocate (owner's example, 2026-12-01): a receipt shared by hand between the student's fees (charges); empty = automatic
+-- (oldest fees first). allocation = [{ "chargeId": "...", "amount": 1000 }]
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS allocation jsonb;
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS allocated_by text;
+ALTER TABLE finance.payments ADD COLUMN IF NOT EXISTS allocated_at timestamptz;
+-- Bank Accounts: the M-Pesa Paybill / Till that pays into the account (owner, 2026-12-01: moved here from the old Fee Payment
+-- Details page, which was removed; its table finance.fee_payment_details is no longer used)
+ALTER TABLE finance.bank_accounts ADD COLUMN IF NOT EXISTS pay_number text;
+ALTER TABLE finance.bank_accounts ADD COLUMN IF NOT EXISTS account_format text;
+-- Invoice tab (owner's example, 2026-12-01): debit / credit notes and journals keep why they were posted
+ALTER TABLE finance.charges ADD COLUMN IF NOT EXISTS reason text;
+-- Fee structure per course (owner's example, 2026-12-01): an amount can be for one batch, one group (Student Type), one cohort
+-- (a student list of Fee Setup > Lists) and NEW / CONTINUING students; '' = everyone. Billing takes the most specific amount.
+ALTER TABLE finance.fee_structure ADD COLUMN IF NOT EXISTS batch text NOT NULL DEFAULT '';
+ALTER TABLE finance.fee_structure ADD COLUMN IF NOT EXISTS student_type text NOT NULL DEFAULT '';
+ALTER TABLE finance.fee_structure ADD COLUMN IF NOT EXISTS cohort text NOT NULL DEFAULT '';
+ALTER TABLE finance.fee_structure ADD COLUMN IF NOT EXISTS cohort_filter text NOT NULL DEFAULT '';   -- '' (all), NEW STUDENTS, CONTINUING STUDENTS
+DROP INDEX IF EXISTS finance.fee_structure_once;
+CREATE UNIQUE INDEX IF NOT EXISTS fee_structure_scope ON finance.fee_structure
+    (lower(course), lower(term), lower(item), lower(batch), lower(student_type), lower(cohort), lower(cohort_filter));

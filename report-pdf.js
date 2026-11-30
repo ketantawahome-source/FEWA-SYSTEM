@@ -328,12 +328,13 @@ async function buildReportPdf(title) {
 }
 
 // Makes the PDF of the report on the page and shows it in the viewer
-async function showReportPdf(title) {
+// prebuilt: a jsPDF document made elsewhere (e.g. Manage Finance > Payments > Report) to show in the same viewer
+async function showReportPdf(title, prebuilt) {
     if (!window.jspdf || !window.jspdf.jsPDF) {
         alert('The PDF maker could not be loaded. Refresh the page (Ctrl + F5) and try again.');
         return;
     }
-    const doc = await buildReportPdf(title);
+    const doc = prebuilt || await buildReportPdf(title);
     if (pdfViewerUrl) URL.revokeObjectURL(pdfViewerUrl);
     pdfViewerUrl = URL.createObjectURL(doc.output('blob'));
     pdfViewerName = `${title} - ${new Date().toLocaleDateString('en-CA')}.pdf`.replace(/[\\/:*?"<>|]/g, '-');

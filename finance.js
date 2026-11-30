@@ -6,8 +6,8 @@
 (function () {
     // Tabs as the owner's example (2026-12-01): Dashboard, Receipt, Report (the receipts register), Student Fee (statement),
     // Structure (fee structure), Balances
-    const TABS = [['dashboard', 'Dashboard'], ['receipt', 'Receipt'], ['payments', 'Report'],
-        ['statement', 'Student Fee'], ['fees', 'Structure'], ['balances', 'Balances']];
+    const TABS = [['dashboard', 'Dashboard'], ['receipt', 'Receipt'], ['allocate', 'Allocate'], ['payments', 'Report'], ['send', 'Send'],
+        ['statement', 'Student Fee'], ['fees', 'Structure'], ['invoice', 'Invoice'], ['balances', 'Balances']];
     // How fees can be paid: the Payment Methods of Fee Setup (loaded when the page opens); these four until then.
     // METHOD_NAME also keeps the names of older payments, and NEEDS_REF says which methods need a code / slip number.
     let METHODS = [['MPESA', 'M-Pesa'], ['BANK', 'Bank Deposit / EFT'], ['CASH', 'Cash'], ['CHEQUE', 'Cheque']];
@@ -97,7 +97,7 @@
         const body = document.getElementById('finBody');
         body.innerHTML = '<p class="fin-note">Loading...</p>';
         try {
-            const html = await ({ dashboard, receipt, payments, statement, fees, balances }[state.tab] || dashboard)();
+            const html = await ({ dashboard, receipt, allocate, payments, send: sendTab, statement, fees, invoice: invoiceTab, balances }[state.tab] || dashboard)();
             if (mine !== state.token) return;
             body.innerHTML = html.html;
             if (html.after) html.after();
@@ -229,8 +229,10 @@
 
     async function receipt() {
         if (!mayAdd()) return { html: '<p class="fin-note">You do not have the right to record fee payments. Ask an administrator to give your role <b>Record Fee Payments</b>.</p>' };
-        const [next, deposits, mine] = await Promise.all([call('GET', '/next-receipt').catch(() => ({ receiptNo: '' })),
-            call('GET', '/deposit-accounts').catch(() => []), call('GET', '/payments?mine=1&limit=5&voided=yes').catch(() => [])]);
+        const [next, deposits, mine, feeTypes] = await Promise.all([call('GET', '/next-receipt').catch(() => ({ receiptNo: '' })),
+            call('GET', '/deposit-accounts').catch(() => []), call('GET', '/payments?mine=1&limit=5&voided=yes').catch(() => []),
+            call('GET', '/fee-types').catch(() => [])]);
+        state.feeTypes = feeTypes;
         state.deposits = deposits;
         state.lastReceipts = mine;
         const row = (label, html, required, id) => `<div class="fin-rc-row"><label${id ? ` for="${id}"` : ''}>${label}${required ? ' <span class="req">*</span>' : ''}</label><div>${html}</div></div>`;
@@ -263,12 +265,17 @@
                     ${banks ? '' : '<small class="fin-note">No bank accounts yet: add them in Manage Finance &gt; Fee Setup &gt; Bank Accounts.</small>'}`, banks)}
                 <div id="finTermRow">${row('Semester', termSelect())}</div>
                 ${row('Narration', `<input name="note" maxlength="300" placeholder="Optional, e.g. Being payment of school fees for Semester 1">`)}
-                ${row('', `<button type="button" class="fin-link" data-act="more-options">&#9776; More options</button><br><small class="fin-note">Fee paid by, bank charges</small>
-                    <div id="finMore" hidden>
-                        <div class="fin-rc-row"><label>Fee paid by</label><div><input name="paidBy" maxlength="100" placeholder="e.g. the parent's name (blank = the student)"></div></div>
-                        <div class="fin-rc-row"><label>Bank charges</label><div><div class="fin-money"><span>KES</span><input name="bankCharges" type="number" min="0" step="0.01" placeholder="0"></div>
-                            <small class="fin-note">Charged by the bank on this deposit. Kept for the records; it is not taken off the student's fees.</small></div></div>
-                    </div>`)}
+                ${row('', `<button type="button" class="fin-link fin-more-link" data-act="more-options">&#9776; <span id="finMoreText">More options</span></button>
+                    <small class="fin-note fin-more-hint">Fee paid by, receipting model, bank charges</small>`)}
+                <div id="finMore" hidden>
+                    ${row('Fee Paid By', `<select name="paidByPick" id="finPaidBy">${paidByOptions()}</select>
+                        <input name="paidByOther" id="finPaidByOther" maxlength="100" placeholder="Type the name of who paid" hidden>`)}
+                    ${row('Receipting Model', `<select name="receiptingModel" id="finModel"><option value="ACCRUAL">Accrual Basis</option><option value="CASH">Cash Basis</option></select>
+                        <small class="fin-note fin-hint">Accrual: the payment clears the student's invoices. Cash: it is booked as income for the fee chosen below.</small>`)}
+                    <div id="finIncomeRow" hidden>${row('Fee', `<select name="incomeFee" id="finIncomeFee"><option value="">-- select one --</option>${(state.feeTypes || []).map(f => `<option value="${esc(f.name)}">${esc(f.name)}</option>`).join('')}</select>
+                        ${(state.feeTypes || []).length ? '' : '<small class="fin-note">No Fee Types yet: add them in Fee Setup &gt; Fee Types.</small>'}`, true)}</div>
+                    ${row('Bank Charges', `<input name="bankCharges" type="number" min="0" step="0.01" value="0">`)}
+                </div>
                 ${row('<small>* Required</small>', `<button type="submit" class="btn-submit fin-save" id="finPaySave">Save receipt</button>
                     <button type="button" class="btn-secondary" data-act="clear-receipt">Clear</button>`)}
               </form>
@@ -288,9 +295,12 @@
                         else await loadStudent(id);
                         document.getElementById('finPicked').innerHTML = pickedCard();
                         document.getElementById('finTermRow').innerHTML = row('Semester', termSelect());
+                        document.getElementById('finPaidBy').innerHTML = paidByOptions();
+                        document.getElementById('finPaidByOther').hidden = true;
                     } catch (err) { fail(err); }
                 }, () => isProspect() ? '/find-prospect' : '/find');
                 earlierSearch();
+                wireMoreOptions();
                 const form = document.getElementById('finPayForm');
                 const ref = form.reference;
                 const needRef = () => {
@@ -305,6 +315,27 @@
                 document.getElementById('finUploadFile').addEventListener('change', event => uploadReceipts(event.target));
             }
         };
+    }
+
+    // Fee Paid By: the student, the people on their record (father, mother, guardian, emergency contact), a sponsor, or another name
+    function paidByOptions() {
+        const who = isProspect() ? state.prospect : state.statement;
+        const me = isProspect() ? (state.prospect && state.prospect.prospect.name) : (state.student && state.student.name);
+        return `<option value="">-- select one --</option>` +
+            (me ? `<option value="${esc(me)} (self)">${esc(me)} (${isProspect() ? 'the prospect' : 'the student'})</option>` : '') +
+            ((who && who.payers) || []).map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('') +
+            `<option value="Sponsor / bursary">Sponsor / bursary</option><option value="__other">Other (type the name)</option>`;
+    }
+
+    // The More options boxes: the other name box, and the Fee box for Cash Basis
+    function wireMoreOptions() {
+        const pick = document.getElementById('finPaidBy'), other = document.getElementById('finPaidByOther');
+        const model = document.getElementById('finModel'), income = document.getElementById('finIncomeRow');
+        pick.addEventListener('change', () => { other.hidden = pick.value !== '__other'; if (!other.hidden) other.focus(); });
+        model.addEventListener('change', () => {
+            income.hidden = model.value !== 'CASH';
+            document.getElementById('finIncomeFee').required = model.value === 'CASH';
+        });
     }
 
     // Open an earlier receipt: search by receipt no., AdmNo, name or transaction code (reversed ones too), click to see it
@@ -354,6 +385,10 @@
             return `<div class="fin-card"><div><b>${esc(p.prospect.admNo)}</b> - ${esc(p.prospect.name)} <span class="fin-short-badge">Prospect</span><br><small>${esc(p.prospect.course || '')}${p.prospect.status ? ' &middot; ' + esc(p.prospect.status) : ''}</small></div>
                 <div>Paid before admission ${kes(p.paid)}<br><small>Moves to the student's fees when they are admitted.</small></div></div>`;
         }
+        return studentCard();
+    }
+    // The chosen student's card (Receipt and Student Fee): charged, paid, balance
+    function studentCard() {
         const st = state.statement;
         if (!st) return '';
         return `<div class="fin-card"><div><b>${esc(st.student.admNo)}</b> - ${esc(st.student.name)}<br><small>${esc(st.student.course || '')}</small></div>
@@ -365,11 +400,16 @@
         const who = payerChosen();
         if (!who) return showToast(isProspect() ? 'Choose the prospect first.' : 'Choose the student first.', 'warning');
         const button = document.getElementById('finPaySave');
-        const data = Object.fromEntries(new FormData(form));
+        const { paidByPick, paidByOther, ...data } = Object.fromEntries(new FormData(form));
+        data.paidBy = paidByPick === '__other' ? String(paidByOther || '').trim() : paidByPick || '';
+        if (paidByPick === '__other' && !data.paidBy) return showToast('Fee Paid By: type the name of who paid.', 'warning');
+        if (data.receiptingModel !== 'CASH') delete data.incomeFee;
+        else if (!data.incomeFee) return showToast('Cash Basis: choose the fee the money is income for.', 'warning');
         if (!data.method) return showToast('Choose the payment method.', 'warning');
         if (NEEDS_REF[data.method] !== false && !String(data.reference).trim()) return showToast('Enter the transaction code / reference number.', 'warning');
         const person = isProspect() ? who.prospect : who;   // a prospect's details, or state.student
         const sure = `Save receipt: ${kes(data.amount)} ${METHOD_NAME[data.method] || data.method} from ${person.name} (${person.admNo})${data.paidBy ? ', paid by ' + data.paidBy : ''}?\n\n` +
+            (data.receiptingModel === 'CASH' ? `Cash Basis: booked as income for ${data.incomeFee}; it does not reduce the student's fee balance.\n` : '') +
             `${data.depositTo ? 'Deposited to ' + data.depositTo + '. ' : ''}A receipt number is given and the payment cannot be deleted, only reversed.`;
         if (!await fewaConfirm(sure)) return;
         button.disabled = true;
@@ -437,6 +477,369 @@
             ${results.map(r => `<tr><td>${r.line}</td><td class="${r.ok ? 'fin-good' : 'fin-bad'}">${esc(r.text)}</td></tr>`).join('')}</tbody></table></div>`;
     }
 
+    /* ---------- Allocate (owner's example, 2026-12-01): share a receipt between the student's fees ----------
+       Overrides the automatic allocation (oldest fees first) for that receipt; "Back to automatic" undoes it. */
+    const frow = (label, html, hint, id) => `<div class="fin-rc-row"><label${id ? ` for="${id}"` : ''}>${label}</label><div>${html}${hint ? `<small class="fin-note fin-hint">${hint}</small>` : ''}</div></div>`;
+
+    async function allocate() {
+        const a = state.alloc;
+        return {
+            html: `<div class="fin-rc-title">Allocate a receipt</div>
+            <p class="fin-info">Type a receipt number and press List fees, then share the receipt amount between the student's fees. This overrides the automatic allocation (oldest fees first).</p>
+            <form data-form="alloc-find" data-no-save-question class="fin-rc-form fin-narrow" autocomplete="off">
+                ${frow('Receipt no.', `<div class="fin-with-btn"><input name="receipt" id="finAllocNo" placeholder="e.g. REC-00012" value="${esc(a ? a.receipt.receiptNo : '')}">
+                    <button type="submit" class="btn-secondary">List fees</button></div>`, 'For another student, use their own receipt number.', 'finAllocNo')}
+                ${frow('Student', `<input readonly value="${esc(a ? `${a.student.name} (${a.student.admNo})` : '')}">`)}
+                ${frow('Receipt amount', `<input readonly value="${esc(a ? kes(a.receipt.amount) + ' · ' + date(a.receipt.paidOn) : '')}">`)}
+                ${frow('Batch', `<select id="finAllocBatch" ${a ? '' : 'disabled'}>${a ? (a.batches.length ? a.batches : ['']).map(b => `<option>${esc(b || '- none -')}</option>`).join('') : ''}</select>`, 'The batches the student has fees in.')}
+                ${frow('Period', `<select id="finAllocPeriod" data-act="alloc-period" ${a ? '' : 'disabled'}>${a ? `<option value="">All periods</option>` + a.periods.map(p => `<option${p === state.allocPeriod ? ' selected' : ''}>${esc(p)}</option>`).join('') : ''}</select>`)}
+            </form>
+            <div id="finAllocBody">${a ? allocTable() : '<p class="fin-note"><i>Type a receipt number and press List fees.</i></p>'}</div>`
+        };
+    }
+
+    function allocTable() {
+        const a = state.alloc;
+        const fees = a.fees.filter(f => !state.allocPeriod || f.term === state.allocPeriod);
+        if (!a.fees.length) return '<p class="fin-note">The student has no fees (charges) yet: post the fees first (Structure tab).</p>';
+        return `<p class="fin-note">${a.receipt.manual ? `<b>Shared by hand</b>${a.receipt.allocatedBy ? ' by ' + esc(a.receipt.allocatedBy) : ''}.` : '<b>Automatic</b> (oldest fees first) at the moment.'}</p>
+            <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Fee</th><th>Period</th><th class="fin-num">Amount</th><th class="fin-num">Paid by other receipts</th><th class="fin-num">This receipt</th></tr></thead><tbody>
+            ${fees.map(f => `<tr><td>${esc(f.description)}</td><td>${esc(f.term)}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-num">${kes(f.byOthers)}</td>
+                <td class="fin-num"><input type="number" class="fin-alloc-in" data-charge="${esc(f.id)}" min="0" max="${f.most}" step="0.01" value="${f.here || ''}" placeholder="0"${mayEdit() ? '' : ' disabled'}></td></tr>`).join('')}
+            </tbody></table></div>
+            <div class="fin-totals" id="finAllocTotal"></div>
+            ${mayEdit() ? `<div class="fin-actions"><button type="button" class="btn-secondary" data-act="alloc-fill">Fill oldest first</button>
+                <button type="button" class="btn-submit fin-save" data-act="alloc-save">Save allocation</button>
+                ${a.receipt.manual ? '<button type="button" class="btn-secondary" data-act="alloc-auto">Back to automatic</button>' : ''}</div>`
+                : '<p class="fin-note">You can look but not change it (your role needs Edit Fee Payments).</p>'}`;
+    }
+
+    // Keeps the typed shares (also of fees hidden by the Period box) and shows the total
+    function allocShares() {
+        const shares = state.allocShares || new Map(state.alloc.fees.map(f => [f.id, f.here || 0]));
+        document.querySelectorAll('.fin-alloc-in').forEach(i => shares.set(i.dataset.charge, Number(i.value) || 0));
+        state.allocShares = shares;
+        return shares;
+    }
+    function allocTotals() {
+        const box = document.getElementById('finAllocTotal');
+        if (!box || !state.alloc) return;
+        const total = [...allocShares().values()].reduce((s, v) => s + v, 0), amount = state.alloc.receipt.amount;
+        box.innerHTML = `<b>Shared ${kes(total)} of ${kes(amount)}</b><span class="${total > amount ? 'fin-bad' : ''}">${total > amount ? 'More than the receipt!' : 'Left (goes to the oldest unpaid fees automatically): ' + kes(amount - total)}</span>`;
+    }
+    async function allocList(receiptNo) {
+        try {
+            state.alloc = await call('GET', '/allocation?receipt=' + encodeURIComponent(receiptNo));
+            state.allocShares = null; state.allocPeriod = '';
+            await show('allocate');
+            allocTotals();
+        } catch (err) { fail(err); }
+    }
+
+    /* ---------- Report (owner's example): one student, find a document, year and course reports, periodic balances ----------
+       Each report shows on the page and opens as a PDF, or downloads as Excel (Format box). */
+    async function reportForm() {
+        await loadScopeLists();
+        if (!state.choices) state.choices = await call('GET', '/report-choices').catch(() => ({ intakes: [], batches: [], lists: [], years: [1, 2, 3] }));
+        if (!state.feeTypes) state.feeTypes = await call('GET', '/fee-types').catch(() => []);
+        const c = state.choices;
+        const opt = (list, blank = '-- select one --') => `<option value="">${blank}</option>` + list.map(v => Array.isArray(v) ? `<option value="${esc(v[0])}">${esc(v[1])}</option>` : `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+        const tickRow = (key, label, html, locked) => `<div class="fin-rc-row"><label class="fin-tick"><input type="checkbox" name="use_${key}"${locked ? ' checked disabled' : ''}> ${label}</label><div>${html}</div></div>`;
+        return `<p class="fin-info">Pick a student for their statement, find a receipt or invoice by number, or choose the filters for a year or course report.</p>
+            <div class="fin-rep-grid">
+              <div>
+                <form data-form="rep-student" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  <div class="fin-rep-head">One student</div>
+                  ${frow('Student', `<div class="fin-find"><input id="finRepFind" type="search" placeholder="name or registration number"><div id="finRepFindList" class="fin-found"></div></div>`, state.repStudent ? `Chosen: <b>${esc(state.repStudent.name)} (${esc(state.repStudent.admNo)})</b>` : 'Choose the student from the list.', 'finRepFind')}
+                  ${frow('Date from', '<input type="date" name="from">')}
+                  ${frow('Date to', '<input type="date" name="to">', 'Optional: the statement covers only these dates.')}
+                  ${frow('', `<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="rep-statement">Fee Statement</button>
+                      <button type="button" class="btn-secondary" data-act="rep-explain">Explain this balance</button>
+                      ${mayEdit() ? '<button type="button" class="btn-secondary" data-act="rep-reprocess">Reprocess Receipts</button>' : ''}</div>`)}
+                </form>
+                <form data-form="rep-doc" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  <div class="fin-rep-head">Find a document</div>
+                  ${frow('Receipt no.', `<div class="fin-with-btn"><input name="receipt" placeholder="receipt number, e.g. REC-00012"><button type="button" class="btn-secondary" data-act="rep-receipt">View Receipt</button></div>`)}
+                  ${frow('Invoice no.', `<div class="fin-with-btn"><input name="invoice" placeholder="e.g. INV-HD01/001/2026-S1"><button type="button" class="btn-secondary" data-act="rep-invoice">View Invoice</button></div>`, 'An invoice is a student\'s fees for one semester: INV-AdmNo-S(semester).')}
+                </form>
+              </div>
+              <div>
+                <form id="finRepFilters" data-form="rep-year" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  <div class="fin-rep-head">Year and course reports</div>
+                  <small class="fin-note">Tick a filter to use it. Batch and period always apply (empty = all); the line under the buttons says which filters each report uses.</small>
+                  ${tickRow('course', 'Course', `<select name="course">${opt(state.courses)}</select>`)}
+                  ${tickRow('year', 'Year', `<select name="year">${opt(c.years.map(y => [y, 'YEAR ' + y]))}</select>`)}
+                  ${tickRow('intake', 'Intake', `<select name="intake">${opt(state.scopeLists.intakes)}</select>`)}
+                  ${tickRow('batch', 'Batch', `<select name="batch">${opt(state.scopeLists.batches, '-- all batches --')}</select>`, true)}
+                  ${tickRow('period', 'Period', `<select name="period">${opt(state.terms, '-- all periods --')}</select>`, true)}
+                  ${tickRow('feeType', 'Fee type', `<select name="feeType">${opt((state.feeTypes || []).map(f => f.name))}</select>`)}
+                  ${frow('Students', `<select name="students"><option value="active">Active students</option><option value="all">-- all students --</option><option value="inactive">Inactive students</option></select>`)}
+                  ${frow('Format', `<select name="format"><option value="pdf">PDF</option><option value="excel">Excel</option><option value="screen">On the page only</option></select>`)}
+                  ${frow('', `<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="rep-run" data-kind="year-balances">Year Balances</button>
+                      <button type="button" class="btn-secondary" data-act="rep-run" data-kind="student-invoices">Student Invoices</button>
+                      <button type="button" class="btn-secondary" data-act="rep-run" data-kind="year-invoices">Year Invoices</button>
+                      <button type="button" class="btn-secondary" data-act="rep-run" data-kind="vote-summary">Vote Summary</button></div>
+                      <ul class="fin-help"><li><b>Year Balances</b>: course, year, intake, batch, period, fee type, students; the One student box.</li>
+                      <li><b>Student Invoices</b>: one invoice per student and semester (course or year, intake, the One student box).</li>
+                      <li><b>Year Invoices</b>: the list of invoices (course, year, intake, students, the One student box).</li>
+                      <li><b>Vote Summary</b>: each fee charged, paid and owing (course, year, fee type, students).</li></ul>`)}
+                  <div class="fin-rep-head">Periodic balances</div>
+                  ${frow('% balance', '<input type="number" name="percent" min="0" max="100" placeholder="0 = all students">', 'Lists students owing at least this share of their fees. Uses the filters above and the One student box too.')}
+                  ${frow('', '<label class="fin-tick"><input type="checkbox" name="balanceOnly"> Students with a balance only</label>')}
+                  ${frow('', '<button type="button" class="btn-submit fin-save" data-act="rep-run" data-kind="periodic-balances">Periodic Balances</button>')}
+                </form>
+              </div>
+            </div>
+            <div id="finRepOut"></div>`;
+    }
+
+    // The ticked filters (batch and period always) as a query string
+    function reportQuery() {
+        const form = document.getElementById('finRepFilters');
+        const q = new URLSearchParams();
+        for (const k of ['course', 'year', 'intake', 'feeType']) if (form.elements['use_' + k].checked && form.elements[k].value) q.set(k, form.elements[k].value);
+        for (const k of ['batch', 'period', 'students', 'percent']) if (form.elements[k].value) q.set(k, form.elements[k].value);
+        if (form.elements.balanceOnly.checked) q.set('balanceOnly', '1');
+        if (state.repStudent) q.set('studentId', state.repStudent.id);
+        return q;
+    }
+    function filterText() {
+        const form = document.getElementById('finRepFilters'), parts = [];
+        if (state.repStudent) parts.push(`Student: ${state.repStudent.name} (${state.repStudent.admNo})`);
+        for (const [k, n] of [['course', 'Course'], ['year', 'Year'], ['intake', 'Intake'], ['feeType', 'Fee type']]) {
+            if (form.elements['use_' + k].checked && form.elements[k].value) parts.push(`${n}: ${k === 'year' ? 'YEAR ' : ''}${form.elements[k].value}`);
+        }
+        parts.push('Batch: ' + (form.elements.batch.value || 'all'), 'Period: ' + (form.elements.period.value || 'all'),
+            'Students: ' + form.elements.students.selectedOptions[0].text.replace(/-/g, '').trim());
+        return parts.join(' · ');
+    }
+
+    const REPORTS = {
+        'year-balances': { title: 'Year Balances', head: ['AdmNo', 'Student', 'Course', 'Batch', 'Charged', 'Paid', 'Balance', '% paid'],
+            row: r => [r.admNo, r.name, r.course, r.batch, r.charged, r.paid, r.balance, r.percentPaid + '%'], money: [4, 5, 6], total: [4, 5, 6] },
+        'year-invoices': { title: 'Year Invoices', head: ['Invoice no.', 'Date', 'AdmNo', 'Student', 'Period', 'Total', 'Paid', 'Balance'],
+            row: r => [r.invoiceNo, date(r.date), r.admNo, r.name, r.term, r.total, r.paid, r.balance], money: [5, 6, 7], total: [5, 6, 7] },
+        'vote-summary': { title: 'Vote Summary', head: ['Fee (vote)', 'Students', 'Charged', 'Paid', 'Balance', '% paid', 'Cash basis income'],
+            row: r => [r.fee, r.students, r.charged, r.paid, r.balance, r.percentPaid + '%', r.cashIncome], money: [2, 3, 4, 6], total: [2, 3, 4, 6] },
+        'periodic-balances': { title: 'Periodic Balances', head: ['AdmNo', 'Student', 'Course', 'Charged', 'Paid', 'Balance', '% owing'],
+            row: r => [r.admNo, r.name, r.course, r.charged, r.paid, r.balance, r.percentOwing + '%'], money: [3, 4, 5], total: [3, 4, 5] }
+    };
+
+    async function runReport(kind) {
+        const out = document.getElementById('finRepOut');
+        const format = document.getElementById('finRepFilters').elements.format.value;
+        out.innerHTML = '<p class="fin-note">Working...</p>';
+        try {
+            const rows = await call('GET', `/fee-report/${kind}?${reportQuery()}`);
+            const sub = filterText();
+            if (kind === 'student-invoices') {
+                out.innerHTML = rows.length ? `<p class="fin-note"><b>${rows.length} invoice${rows.length === 1 ? '' : 's'}</b> (${esc(sub)})</p>` + rows.slice(0, 30).map(invoiceHtml).join('')
+                    + (rows.length > 30 ? '<p class="fin-note">The first 30 are shown here; the PDF / Excel has all of them.</p>' : '') : '<p class="fin-note">No invoices for these filters.</p>';
+                if (!rows.length || format === 'screen') return;
+                if (format === 'excel') return excelOut('Student Invoices', [['Invoice no.', 'Date', 'AdmNo', 'Student', 'Course', 'Period', 'Fee', 'Amount', 'Paid', 'Balance'],
+                    ...rows.flatMap(r => r.lines.map(l => [r.invoiceNo, date(r.date), r.admNo, r.name, r.course, r.term, l.description, l.amount, l.paid, l.balance]))]);
+                return pdfOut('Student Invoices', rows.map(r => ({ heading: `INVOICE ${r.invoiceNo}`, text: [`${r.name} (${r.admNo}) · ${r.course}`, `Period: ${r.term} · Date: ${date(r.date)}`],
+                    head: ['Fee', 'Amount', 'Paid', 'Balance'], body: r.lines.map(l => [l.description, kes(l.amount), kes(l.paid), kes(l.balance)]),
+                    foot: ['Total', kes(r.total), kes(r.paid), kes(r.balance)], newPage: true })), sub);
+            }
+            const def = REPORTS[kind];
+            const totals = def.head.map((_, i) => def.total.includes(i) ? rows.reduce((s, r) => s + (Number(def.row(r)[i]) || 0), 0) : null);
+            const cell = (v, i) => def.money.includes(i) ? kes(v) : v;
+            out.innerHTML = `<div class="fin-rep-head">${esc(def.title)}</div><p class="fin-note">${esc(sub)}</p>` + (rows.length ? `<div class="table-wrap"><table class="data-table fin-table">
+                <thead><tr>${def.head.map((h, i) => `<th${def.money.includes(i) ? ' class="fin-num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead>
+                <tbody>${rows.map(r => `<tr>${def.row(r).map((v, i) => `<td${def.money.includes(i) ? ' class="fin-num"' : ''}>${esc(cell(v, i))}</td>`).join('')}</tr>`).join('')}</tbody>
+                <tfoot><tr>${totals.map((t, i) => `<th${def.money.includes(i) ? ' class="fin-num"' : ''}>${i === 0 ? 'Total (' + rows.length + ')' : t === null ? '' : esc(cell(t, i))}</th>`).join('')}</tr></tfoot></table></div>`
+                : '<p class="fin-note">Nothing for these filters.</p>');
+            if (!rows.length || format === 'screen') return;
+            if (format === 'excel') return excelOut(def.title, [def.head, ...rows.map(def.row), totals.map((t, i) => i === 0 ? 'Total' : t ?? '')]);
+            pdfOut(def.title, [{ head: def.head, body: rows.map(r => def.row(r).map(cell)), foot: totals.map((t, i) => i === 0 ? `Total (${rows.length})` : t === null ? '' : cell(t, i)) }], sub);
+        } catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.message)}</p>`; }
+    }
+
+    const invoiceHtml = r => `<div class="fin-dash-card"><div class="fin-dash-head">Invoice ${esc(r.invoiceNo)} &middot; ${esc(r.name)} (${esc(r.admNo)}) &middot; ${esc(r.term)}</div>
+        <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Fee</th><th class="fin-num">Amount</th><th class="fin-num">Paid</th><th class="fin-num">Balance</th></tr></thead><tbody>
+        ${(r.lines || r.fees || []).map(l => `<tr><td>${esc(l.description)}</td><td class="fin-num">${kes(l.amount)}</td><td class="fin-num">${kes(l.paid)}</td><td class="fin-num">${kes(l.balance)}</td></tr>`).join('')}</tbody>
+        <tfoot><tr><th>Total</th><th class="fin-num">${kes(r.total ?? r.charged)}</th><th class="fin-num">${kes(r.paid)}</th><th class="fin-num">${kes(r.balance)}</th></tr></tfoot></table></div></div>`;
+
+    /* PDF: the college letterhead, the title and filters, then each section (optional heading / lines of text, a table) */
+    function pdfOut(title, sections, subtitle) {
+        if (!window.jspdf || !window.jspdf.jsPDF) return showToast('The PDF maker is still loading. Try again in a moment.', 'warning');
+        const { jsPDF } = window.jspdf;
+        const wide = sections.some(s => (s.head || []).length > 7);
+        const doc = new jsPDF({ orientation: wide ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
+        const o = state.org || {}, W = doc.internal.pageSize.getWidth(), H = doc.internal.pageSize.getHeight(), M = 14;
+        const top = () => {
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(14); doc.setTextColor(49, 24, 77);
+            doc.text(o.collegeName || 'FEWA Beauty & Fashion College', M, 16);
+            doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(90, 90, 90);
+            doc.text([o.postalAddress, o.phone, o.email].filter(Boolean).join('  ·  ').slice(0, 140), M, 21);
+            doc.setDrawColor(223, 177, 91); doc.setLineWidth(0.8); doc.line(M, 24, W - M, 24);
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(12.5); doc.setTextColor(128, 0, 32); doc.text(title.toUpperCase(), M, 32);
+            doc.setFont('helvetica', 'normal'); doc.setFontSize(8.5); doc.setTextColor(60, 60, 60);
+            if (subtitle) doc.text(doc.splitTextToSize(subtitle, W - 2 * M), M, 37);
+            return subtitle ? 43 : 38;
+        };
+        let y = top();
+        sections.forEach((s, i) => {
+            if (s.newPage && i > 0) { doc.addPage(); y = top(); }
+            doc.setTextColor(36, 16, 58);
+            if (s.heading) { doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.text(s.heading, M, y); y += 5; }
+            if (s.text) { doc.setFont('helvetica', 'normal'); doc.setFontSize(9.5); s.text.forEach(t => { doc.text(String(t), M, y); y += 4.6; }); y += 1; }
+            if (s.head) {
+                doc.autoTable({ startY: y, head: [s.head], body: s.body, foot: s.foot ? [s.foot] : undefined, margin: { left: M, right: M },
+                    styles: { fontSize: 8.5, cellPadding: 1.8 }, headStyles: { fillColor: [49, 24, 77] }, footStyles: { fillColor: [244, 240, 248], textColor: [36, 16, 58] },
+                    columnStyles: Object.fromEntries(s.head.map((h, c) => [c, /amount|charged|paid|balance|total|debit|credit|students/i.test(h) ? { halign: 'right' } : {}])) });
+                y = doc.lastAutoTable.finalY + 8;
+            }
+        });
+        const pages = doc.getNumberOfPages();
+        for (let p = 1; p <= pages; p++) {
+            doc.setPage(p); doc.setFontSize(8); doc.setTextColor(120, 120, 120);
+            doc.text(`Page ${p} of ${pages}`, M, H - 8);
+            doc.text(`Printed ${new Date().toLocaleString('en-GB')}`, W - M, H - 8, { align: 'right' });
+        }
+        showReportPdf(title, doc);
+    }
+    function excelOut(title, rows) {
+        FewaExcel.writeWorkbook(`FEWA ${title} ${today()}.xlsx`, [{ name: title.slice(0, 30), freeze: true, rows }]).catch(fail);
+    }
+
+    // One student: the fee statement (optionally between two dates) as PDF
+    async function studentStatementPdf() {
+        if (!state.repStudent) return showToast('Choose the student first.', 'warning');
+        const form = document.querySelector('[data-form="rep-student"]');
+        const from = form.elements.from.value, to = form.elements.to.value;
+        if (from && to && from > to) return showToast('Date from is after Date to.', 'warning');
+        try {
+            const st = await call('GET', '/student/' + encodeURIComponent(state.repStudent.id));
+            const lines = [...st.charges.filter(c => !c.voided).map(c => ({ at: String(c.createdAt).slice(0, 10), text: `${c.description}${c.term ? ' (' + c.term + ')' : ''}`, debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0 })),
+                ...st.payments.filter(p => !p.voided && p.receiptingModel !== 'CASH').map(p => ({ at: String(p.paidOn).slice(0, 10), text: `Payment ${p.receiptNo} - ${METHOD_NAME[p.method] || p.method}${p.reference ? ' ' + p.reference : ''}`, debit: 0, credit: p.amount }))]
+                .sort((a, b) => a.at.localeCompare(b.at));
+            let running = 0, opening = 0;
+            lines.filter(l => from && l.at < from).forEach(l => { opening += l.debit - l.credit; });
+            running = opening;
+            const shown = lines.filter(l => (!from || l.at >= from) && (!to || l.at <= to));
+            const body = [...(from ? [['', 'Balance brought forward', '', '', kes(opening)]] : []),
+                ...shown.map(l => { running = Math.round((running + l.debit - l.credit) * 100) / 100; return [date(l.at), l.text, l.debit ? kes(l.debit) : '', l.credit ? kes(l.credit) : '', kes(running)]; })];
+            pdfOut('Fee Statement', [{ text: [`${st.student.name} (${st.student.admNo})`, st.student.course || ''], head: ['Date', 'Details', 'Charged', 'Paid', 'Balance'], body,
+                foot: ['', from || to ? 'Balance at the end of these dates' : 'Balance', '', '', kes(running)] }],
+                from || to ? `From ${from ? date(from) : 'the start'} to ${to ? date(to) : 'today'}` : 'All dates');
+        } catch (err) { fail(err); }
+    }
+
+    function explainHtml(e, fixed) {
+        return `<div class="fin-rep-head">Why ${esc(e.student.name)} (${esc(e.student.admNo)}) ${e.owing > 0 ? 'owes ' + kes(e.owing) : 'owes nothing'}</div>
+            ${fixed !== undefined ? `<p class="fin-note"><b>Receipts reprocessed.</b> ${fixed ? fixed + ' receipt(s) had a share on a fee that was reversed; that share went back to automatic.' : 'Nothing needed fixing: every receipt is allocated correctly.'}</p>` : ''}
+            <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Period</th><th>Invoice</th><th class="fin-num">Fees</th><th class="fin-num">Waivers</th><th class="fin-num">Paid</th><th class="fin-num">Owing</th></tr></thead><tbody>
+            ${e.terms.map(t => `<tr><td>${esc(t.term)}</td><td>${esc(t.invoiceNo)}</td><td class="fin-num">${kes(t.charged)}</td><td class="fin-num">${kes(t.waivers)}</td><td class="fin-num">${kes(t.paid)}</td><td class="fin-num ${t.balance > 0 ? 'fin-bad' : 'fin-good'}">${kes(t.balance)}</td></tr>`).join('')}
+            </tbody></table></div>
+            <p class="fin-note">Waivers and receipts pay the oldest fees first; a receipt shared by hand (Allocate tab) keeps its shares and the rest of it pays the oldest fees.</p>
+            ${e.receipts.length ? `<div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Receipt</th><th>Date</th><th class="fin-num">Amount</th><th>Went to</th></tr></thead><tbody>
+                ${e.receipts.map(r => `<tr><td>${esc(r.receiptNo)}${r.manual ? ' <small>(by hand)</small>' : ''}</td><td>${esc(date(r.paidOn))}</td><td class="fin-num">${kes(r.amount)}</td>
+                    <td>${r.lines.map(l => `${esc(l.fee)}: ${kes(l.amount)}`).join('<br>') || '-'}${r.unallocated ? `<br><small>${kes(r.unallocated)} not needed yet (credit)</small>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<p class="fin-note">No receipts yet.</p>'}
+            ${e.credit ? `<p class="fin-note fin-good">Paid in advance (credit): <b>${kes(e.credit)}</b>.</p>` : ''}
+            ${e.cashBasis.length ? `<p class="fin-note">Cash Basis receipts (income for one fee, not counted against the fees): ${e.cashBasis.map(c => `${esc(c.receiptNo)} ${kes(c.amount)} for ${esc(c.incomeFee)}`).join('; ')}.</p>` : ''}`;
+    }
+
+    /* ---------- Send (owner's example): fee reminders by email; SMS prepared only ---------- */
+    const TEMPLATES = [
+        ['balance', 'Fee balance reminder', 'Fee balance reminder', 'Dear {name} ({admno}), your fee balance at {college} is {balance} (charged {charged}, paid {paid}). Please pay {pay_by}. Quote your AdmNo {admno} when paying. Thank you.'],
+        ['statement', 'Fee statement', 'Your fee statement', 'Dear {name}, your fees at {college}: charged {charged}, paid {paid}, balance {balance}. For details log in to the Student Portal. Thank you.'],
+        ['fee', 'Reminder for one fee', 'Reminder: {fee}', 'Dear {name} ({admno}), please pay your {fee} balance of {balance} {pay_by}. Thank you, {college}.']];
+
+    async function sendTab() {
+        await loadScopeLists();
+        if (!state.choices) state.choices = await call('GET', '/report-choices').catch(() => ({ intakes: [], batches: [], lists: [], years: [1, 2, 3] }));
+        if (!state.feeTypes) state.feeTypes = await call('GET', '/fee-types').catch(() => []);
+        const c = state.choices;
+        const opt = (list, blank = '-- select one --') => `<option value="">${blank}</option>` + list.map(v => Array.isArray(v) ? `<option value="${esc(v[0])}">${esc(v[1])}</option>` : `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+        return {
+            html: `<div class="fin-rc-title">Fee reminders and statements</div>
+            <form id="finSendForm" data-form="send-prepare" data-no-save-question class="fin-rc-form" autocomplete="off">
+              <div class="fin-rep-grid">
+                <div>
+                  ${frow('Send', '<select name="channel" id="finSendChannel"><option value="email">Send Email</option><option value="sms">Send SMS</option></select>')}
+                  ${frow('Course', `<select name="course">${opt(state.courses)}</select>`)}
+                  ${frow('Year', `<select name="year">${opt(c.years.map(y => [y, 'YEAR ' + y]))}</select>`)}
+                  ${frow('Intake', `<select name="intake">${opt(state.scopeLists.intakes)}</select>`)}
+                  ${frow('Group', `<select name="studentType">${opt(state.scopeLists.groups)}</select>`)}
+                  ${frow('List Name', `<select name="list">${opt(c.lists, '')}</select>`)}
+                  ${frow('Student', `<div class="fin-find"><input id="finSendFind" type="search" placeholder="name or registration number"><div id="finSendFindList" class="fin-found"></div></div>`, state.sendStudent ? `Only <b>${esc(state.sendStudent.name)}</b> <button type="button" class="fin-link" data-act="send-clear-student">(clear)</button>` : '', 'finSendFind')}
+                  ${frow('Status', '<select name="students"><option value="active">Active Students</option><option value="inactive">Inactive Students</option><option value="all">All Students</option></select>')}
+                </div>
+                <div>
+                  ${frow('Min Balance', '<input type="number" name="minBalance" value="0" min="0">')}
+                  ${frow('Max Balance', '<input type="number" name="maxBalance" min="0" placeholder="No limit">')}
+                  ${frow('Min Percent Paid', '<input type="number" name="minPercent" value="0" min="0" max="100">')}
+                  ${frow('Max Percent Paid', '<input type="number" name="maxPercent" value="100" min="0" max="100">')}
+                  ${frow('Due Date', '<input type="date" name="dueDate">')}
+                  ${frow('SMS Template', `<select id="finSendTemplate" data-act="send-template"><option value="">-- select SMS template, optional --</option>${TEMPLATES.map(t => `<option value="${t[0]}">${esc(t[1])}</option>`).join('')}</select>`)}
+                  ${frow('Fee Name', `<select name="feeType">${opt((state.feeTypes || []).map(f => f.name))}</select>`)}
+                </div>
+              </div>
+              <div class="fin-send-msg">
+                <label for="finSendSubject"><b>Subject</b></label><input name="subject" id="finSendSubject" maxlength="150">
+                <label for="finSendMessage"><b>Message</b></label><textarea name="message" id="finSendMessage" rows="4" maxlength="1000"></textarea>
+                <small class="fin-note">Fee Name: only that fee's balance (empty = all fees). In the message you can use {name}, {first_name}, {admno}, {course}, {charged}, {paid}, {balance}, {fee}, {due_date}, {pay_by} (by the due date, or as soon as possible), {college}: each student gets their own figures.</small>
+              </div>
+              <div class="fin-actions"><button type="submit" class="btn-submit fin-save">Prepare Reminders</button></div>
+            </form>
+            <div id="finSendOut"></div>`,
+            after() {
+                finder('finSendFind', async id => { try { const st = await call('GET', '/student/' + encodeURIComponent(id)); state.sendStudent = st.student; keepSendForm(() => show('send')); } catch (err) { fail(err); } });
+                const ch = document.getElementById('finSendChannel'), subj = document.getElementById('finSendSubject');
+                const sms = () => { subj.disabled = ch.value === 'sms'; };
+                ch.addEventListener('change', sms); sms();
+                if (state.sendForm) { const f = document.getElementById('finSendForm'); for (const [k, v] of Object.entries(state.sendForm)) if (f.elements[k]) f.elements[k].value = v; sms(); }
+            }
+        };
+    }
+    // Keeps what was typed in the Send form when the tab is drawn again
+    async function keepSendForm(redraw) {
+        const f = document.getElementById('finSendForm');
+        if (f) state.sendForm = Object.fromEntries(new FormData(f));
+        await redraw();
+    }
+
+    async function prepareReminders(form) {
+        const data = Object.fromEntries(new FormData(form));
+        const out = document.getElementById('finSendOut');
+        const filters = { course: data.course, year: data.year, intake: data.intake, studentType: data.studentType, list: data.list, students: data.students,
+            feeType: data.feeType, studentId: state.sendStudent ? state.sendStudent.id : '' };
+        out.innerHTML = '<p class="fin-note">Preparing...</p>';
+        try {
+            const list = await call('POST', '/reminders/prepare', { filters, minBalance: data.minBalance, maxBalance: data.maxBalance, minPercent: data.minPercent,
+                maxPercent: data.maxPercent, dueDate: data.dueDate, subject: data.channel === 'sms' ? '' : data.subject, message: data.message, feeType: data.feeType });
+            state.reminders = { list, channel: data.channel };
+            const reach = r => data.channel === 'sms' ? r.phone : r.email;
+            out.innerHTML = list.length ? `<div class="fin-totals"><b>${list.length} reminder${list.length === 1 ? '' : 's'} prepared</b>
+                    <span>${list.filter(reach).length} with ${data.channel === 'sms' ? 'a phone number' : 'an email address'}</span></div>
+                ${data.channel === 'sms' ? '<p class="fin-note fin-bad">No SMS provider is connected yet, so SMS cannot be sent from the system. The messages below are ready; an SMS account (e.g. Africa\'s Talking) can be connected later.</p>' : ''}
+                <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th><input type="checkbox" id="finSendAll" checked title="Tick all"></th><th>Student</th><th>${data.channel === 'sms' ? 'Phone' : 'Email'}</th><th class="fin-num">Balance</th><th class="fin-num">% paid</th><th>Message</th></tr></thead><tbody>
+                ${list.map((r, i) => `<tr><td><input type="checkbox" class="fin-send-tick" data-i="${i}"${reach(r) ? ' checked' : ' disabled'}></td><td>${esc(r.name)}<br><small>${esc(r.admNo)}</small></td>
+                    <td>${esc(reach(r) || 'none on the record')}</td><td class="fin-num">${kes(r.balance)}</td><td class="fin-num">${r.percentPaid}%</td><td><small>${r.subject ? '<b>' + esc(r.subject) + '</b><br>' : ''}${esc(r.text)}</small></td></tr>`).join('')}
+                </tbody></table></div>
+                ${data.channel === 'email' && mayEdit() ? '<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="send-now">Send the ticked emails</button></div><div id="finSendResult"></div>' : ''}`
+                : '<p class="fin-note">No student matches these filters (with a balance in the range).</p>';
+            const all = document.getElementById('finSendAll');
+            if (all) all.addEventListener('change', () => document.querySelectorAll('.fin-send-tick:not(:disabled)').forEach(t => { t.checked = all.checked; }));
+        } catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.message)}</p>`; }
+    }
+
+    async function sendNow() {
+        const picked = [...document.querySelectorAll('.fin-send-tick:checked')].map(t => state.reminders.list[Number(t.dataset.i)]);
+        if (!picked.length) return showToast('Tick the reminders to send.', 'warning');
+        if (picked.length > 100) return showToast('Send at most 100 at a time: untick some.', 'warning');
+        if (!await fewaConfirm(`Send ${picked.length} fee reminder email${picked.length === 1 ? '' : 's'} now?`)) return;
+        const box = document.getElementById('finSendResult');
+        box.innerHTML = '<p class="fin-note">Sending...</p>';
+        try {
+            const r = await call('POST', '/reminders/send', { items: picked.map(p => ({ studentId: p.studentId, subject: p.subject, text: p.text })) });
+            const byId = new Map(picked.map(p => [p.studentId, p]));
+            box.innerHTML = `<p class="fin-note"><b>${r.sent} of ${r.results.length} sent.</b></p><ul class="fin-help">${r.results.filter(x => !x.ok).map(x => `<li>${esc((byId.get(x.studentId) || {}).name || '')}: ${esc(x.text)}</li>`).join('')}</ul>`;
+        } catch (err) { box.innerHTML = `<p class="fin-note fin-bad">${esc(err.message)}</p>`; }
+    }
+
     /* ---------- Payments register ---------- */
     function registerTable(rows, actions = true) {
         if (!rows.length) return '<p class="fin-note">No payments found.</p>';
@@ -453,7 +856,8 @@
 
     async function payments() {
         return {
-            html: `<div class="section-title">PAYMENTS REGISTER</div>
+            html: `${await reportForm()}
+            <div class="section-title fin-register-title">RECEIPTS REGISTER</div>
             <form id="finFilter" data-form="payments" class="fin-filter">
                 <div class="form-group"><label>From</label><input type="date" name="from" value="${today().slice(0, 8)}01"></div>
                 <div class="form-group"><label>To</label><input type="date" name="to" value="${today()}"></div>
@@ -464,7 +868,17 @@
                 <button type="button" class="btn-secondary" data-act="export-payments">Export to Excel (CSV)</button>
             </form>
             <div id="finRegister"></div>`,
-            after: () => runRegister()
+            after: () => {
+                finder('finRepFind', async id => {
+                    try {
+                        const st = await call('GET', '/student/' + encodeURIComponent(id));
+                        state.repStudent = st.student;
+                        const hint = document.querySelector('#finRepFind').closest('.fin-rc-row').querySelector('.fin-hint');
+                        if (hint) hint.innerHTML = `Chosen: <b>${esc(st.student.name)} (${esc(st.student.admNo)})</b> <button type="button" class="fin-link" data-act="rep-clear-student" style="display:inline">(clear)</button>`;
+                    } catch (err) { fail(err); }
+                });
+                runRegister();
+            }
         };
     }
 
@@ -485,38 +899,66 @@
     }
 
     /* ---------- Student statement ---------- */
+    /* Student Fee (owner's example, 2026-12-01): "Fees charged to a student" - Student, Batch and Period, Search; then the fee
+       charges and the credit notes (waivers, bursaries, discounts) of that batch and period, the payments, and adding a charge */
+    const studentLabel = s => `${s.name} (${s.admNo})${s.batch ? ' - ' + s.batch : ''} - ${s.active === false ? 'Inactive' : 'Active'}`;
+    const inPeriod = c => !state.sfPeriod || c.term === state.sfPeriod;
+    const inBatch = () => !state.sfBatch || !state.statement || state.sfBatch === (state.statement.student.batch || '');
+
     async function statement() {
+        await loadScopeLists();
+        const st = state.statement;
+        const periods = st ? [...new Set([...state.terms, ...st.charges.map(c => c.term).filter(Boolean)])] : state.terms;
+        const none = st && !st.charges.some(c => !c.voided && inPeriod(c) && inBatch());
         return {
-            html: `<div class="section-title">STUDENT STATEMENT</div>
-            <div class="fin-find"><label for="finStFind">Student (AdmNo or name)</label>
-                <input id="finStFind" type="search" autocomplete="off" placeholder="Start typing, e.g. HD01/001 or Amina">
-                <div id="finStFindList" class="fin-found"></div></div>
-            <div id="finStatement">${state.statement ? statementHtml() : '<p class="fin-note">Choose a student to see what they were charged and have paid.</p>'}</div>`,
+            html: `<div class="fin-rc-title">Fees charged to a student</div>
+            <p class="fin-info">${st ? (none ? `No fees are charged to ${esc(studentLabel(st.student))} for the batch and period chosen. Choose another batch or period above.`
+                : `Fees of ${esc(studentLabel(st.student))}${state.sfPeriod ? ' in ' + esc(state.sfPeriod) : ' in every period'}.`)
+                : 'Choose the student, the batch and the period, then press Search.'}</p>
+            ${st ? `<small class="fin-note">Fees for: ${esc(studentLabel(st.student))}</small>` : ''}
+            <form data-form="sf-search" data-no-save-question class="fin-rc-form" autocomplete="off">
+                <div class="fin-rep-grid">
+                    <div>${frow('Student', `<div class="fin-find"><input id="finStFind" type="search" placeholder="name or registration number" value="${esc(st ? studentLabel(st.student) : '')}">
+                        <div id="finStFindList" class="fin-found"></div></div>`, '', 'finStFind')}
+                        ${frow('Batch', `<select name="batch"><option value="">All batches</option>${[...new Set([...(st && st.student.batch ? [st.student.batch] : []), ...state.scopeLists.batches])]
+                            .map(b => `<option${(state.sfBatch ?? '') === b ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>`)}
+                        ${frow('', '<button type="submit" class="btn-secondary">Search</button>')}</div>
+                    <div>${frow('Period', `<select name="period"><option value="">All periods</option>${periods.map(p => `<option${p === state.sfPeriod ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select>`)}</div>
+                </div>
+            </form>
+            <div id="finStatement">${st ? statementHtml() : ''}</div>`,
             after() {
                 finder('finStFind', async id => {
-                    try { await loadStudent(id); document.getElementById('finStatement').innerHTML = statementHtml(); } catch (err) { fail(err); }
+                    try { await loadStudent(id); state.sfBatch = state.statement.student.batch || ''; show('statement'); } catch (err) { fail(err); }
                 });
             }
         };
     }
 
+    function chargeRows(list, credit) {
+        return list.length ? `<div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Date</th><th>Period</th><th>${credit ? 'Credit note' : 'Fee'}</th><th class="fin-num">Amount</th><th></th></tr></thead>
+            <tbody>${list.map(c => `<tr class="${c.voided ? 'fin-void' : ''}"><td>${esc(date(c.createdAt))}</td><td>${esc(c.term)}</td><td>${esc(c.description)}</td>
+                <td class="fin-num">${kes(Math.abs(c.amount))}</td><td class="fin-row-actions">${c.voided ? `<small title="${esc(c.voidReason)}">Reversed</small>` :
+                    (mayVoid() ? `<button type="button" class="btn-small btn-delete" data-act="void-charge" data-id="${esc(c.id)}">Reverse</button>` : '')}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><th colspan="3">Total</th><th class="fin-num">${kes(list.filter(c => !c.voided).reduce((s, c) => s + Math.abs(c.amount), 0))}</th><th></th></tr></tfoot></table></div>`
+            : `<p class="fin-note"><i>${credit ? 'No credit notes for this student in the batch and period chosen.' : 'No fees are charged to this student for the batch and period chosen. Choose another batch or period above.'}</i></p>`;
+    }
+
     function statementHtml() {
         const st = state.statement;
-        const charges = st.charges.length ? `<div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Date</th><th>Semester</th><th>Description</th><th class="fin-num">Amount</th><th></th></tr></thead>
-            <tbody>${st.charges.map(c => `<tr class="${c.voided ? 'fin-void' : ''}"><td>${esc(date(c.createdAt))}</td><td>${esc(c.term)}</td><td>${esc(c.description)}${c.amount < 0 ? ' <small>(waiver)</small>' : ''}</td>
-                <td class="fin-num">${kes(c.amount)}</td><td class="fin-row-actions">${c.voided ? `<small title="${esc(c.voidReason)}">Reversed</small>` :
-                    (mayVoid() ? `<button type="button" class="btn-small btn-delete" data-act="void-charge" data-id="${esc(c.id)}">Reverse</button>` : '')}</td></tr>`).join('')}</tbody></table></div>`
-            : '<p class="fin-note">No charges yet.</p>';
+        const shown = inBatch() ? st.charges.filter(inPeriod) : [];
+        const charges = `<div class="fin-rep-head">Fee charges</div>${chargeRows(shown.filter(c => c.amount > 0), false)}
+            <div class="fin-rep-head">Credit notes</div>${chargeRows(shown.filter(c => c.amount < 0), true)}`;
         const rows = st.payments.length ? `<div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Receipt</th><th>Date</th><th>Method</th><th>Reference</th><th class="fin-num">Amount</th><th></th></tr></thead>
-            <tbody>${st.payments.map(p => `<tr class="${p.voided ? 'fin-void' : ''}"><td>${esc(p.receiptNo)}</td><td>${esc(date(p.paidOn))}</td><td>${esc(METHOD_NAME[p.method] || p.method)}</td><td>${esc(p.reference)}</td>
+            <tbody>${st.payments.map(p => `<tr class="${p.voided ? 'fin-void' : ''}"><td>${esc(p.receiptNo)}</td><td>${esc(date(p.paidOn))}</td><td>${esc(METHOD_NAME[p.method] || p.method)}${p.receiptingModel === 'CASH' ? `<br><small>Cash basis: income for ${esc(p.incomeFee)} (not against fees)</small>` : ''}</td><td>${esc(p.reference)}</td>
                 <td class="fin-num">${kes(p.amount)}</td><td class="fin-row-actions"><button type="button" class="btn-small" data-act="receipt" data-id="${esc(p.id)}">Receipt</button>
                 ${p.voided ? `<small title="${esc(p.voidReason)}">Reversed</small>` : (mayVoid() ? `<button type="button" class="btn-small btn-delete" data-act="void-payment" data-id="${esc(p.id)}">Reverse</button>` : '')}</td></tr>`).join('')}</tbody></table></div>`
             : '<p class="fin-note">No payments yet.</p>';
-        return `${pickedCard()}
+        return `${studentCard()}
             <div class="fin-actions"><button type="button" class="btn-secondary" data-act="print-statement">Print Statement</button>
                 ${mayAdd() ? '<button type="button" class="btn-secondary" data-act="tab" data-tab="receipt">Receipt a Payment</button>' : ''}</div>
-            <div class="report-subtitle">Charges</div>${charges}
-            <div class="report-subtitle">Payments</div>${rows}
+            ${charges}
+            <div class="fin-rep-head">Payments</div>${rows}
             ${mayAdd() ? `<div class="report-subtitle">Add a Charge${mayEdit() ? ' or Waiver' : ''}</div>
             <form data-form="charge" class="fin-form"><div class="grid-3">
                 <div class="form-group"><label>Description *</label><input name="description" required maxlength="200" placeholder="e.g. Uniform, Exam fee"></div>
@@ -553,6 +995,7 @@
     /* ---------- Fee structure ---------- */
     async function fees() {
         const items = await call('GET', '/fee-structure');
+        await loadScopeLists();
         state.feeTypes = await call('GET', '/fee-types').catch(() => []);   // Fee Setup > Fee Types
         state.preview = null;
         // Terms that have fee items but are no longer (or not yet) in Settings still show, so nothing is hidden
@@ -563,12 +1006,14 @@
         shown.forEach(f => byCourse.set(f.course, [...(byCourse.get(f.course) || []), f]));
         const others = [...new Set(items.map(f => f.term))].filter(t => t !== state.term);
         return {
-            html: `<div class="section-title">FEE STRUCTURE</div>
+            html: `${feeGridHtml()}
+            <details class="fin-rc-upload" id="finFeeList"${state.feeListOpen ? ' open' : ''}><summary><span><b>View Fee Structure</b><br><small>Every fee item by semester, posting the fees to students</small></span></summary><div class="fin-rc-upload-body">
+            <div class="section-title">FEE STRUCTURE</div>
             ${!state.terms.length ? '<p class="fin-note fin-bad">No semesters yet. Add the courses in Settings > Program Setup > Courses and their periods in Academic Management > Semester Schedule first, then come back here.</p>'
                 : `<div class="fin-filter"><div class="form-group"><label>Semester</label><select id="finTerm" data-act="pick-term">${termOptions(state.term)}</select></div></div>`}
-            ${byCourse.size ? [...byCourse].map(([course, list]) => `<div class="report-subtitle">${esc(course)} - ${kes(list.reduce((s, f) => s + f.amount, 0))} per student</div>
+            ${byCourse.size ? [...byCourse].map(([course, list]) => `<div class="report-subtitle">${esc(course)} - ${kes(list.filter(f => !scopeText(f)).reduce((s, f) => s + f.amount, 0))} per student${list.some(f => scopeText(f)) ? " <small>(general amounts; some fees differ for a batch, group or cohort)</small>" : ""}</div>
                 <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Fee item</th><th class="fin-num">Amount</th><th></th></tr></thead><tbody>
-                ${list.map(f => `<tr><td>${esc(f.item)}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-row-actions">${mayEdit() ?
+                ${list.map(f => `<tr><td>${esc(f.item)}${scopeText(f) ? ` <small>(${esc(scopeText(f))})</small>` : ''}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-row-actions">${mayEdit() ?
                     `<button type="button" class="btn-small" data-act="edit-fee" data-id="${esc(f.id)}" data-item="${esc(f.item)}" data-amount="${f.amount}">Edit</button>
                      <button type="button" class="btn-small btn-delete" data-act="delete-fee" data-id="${esc(f.id)}" data-item="${esc(f.item)}">Remove</button>` : ''}</td></tr>`).join('')}
                 </tbody></table></div>`).join('') : `<p class="fin-note">No fee items for ${esc(state.term || 'this semester')} yet.</p>`}
@@ -585,8 +1030,305 @@
             <p class="fin-note">Charges each active student the fee items of their course for this term. A fee item is never charged twice to the same student, so pressing this again is safe.</p>
             <form data-form="post" class="fin-form fin-filter"><div class="form-group"><label>Course</label><select name="course">${courseOptions('', 'All courses with fees')}</select></div>
                 <button type="submit" class="btn-secondary">Preview</button></form>
-            <div id="finPostResult"></div>` : ''}`
+            <div id="finPostResult"></div>` : ''}</div></details>
+            ${feeUploadHtml()}`,
+            after() {
+                document.getElementById('finFeeList').addEventListener('toggle', e => { state.feeListOpen = e.target.open; });
+                gridTotals();
+                if (!mayEdit()) return;
+                const file = document.getElementById('finFsFile'), drop = document.getElementById('finFsDrop');
+                file.addEventListener('change', () => { state.fsFile = file.files[0] || null; document.getElementById('finFsName').textContent = state.fsFile ? state.fsFile.name : ''; });
+                drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+                drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+                drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); state.fsFile = e.dataTransfer.files[0] || null; document.getElementById('finFsName').textContent = state.fsFile ? state.fsFile.name : ''; });
+            }
         };
+    }
+
+    /* ---------- Fee structure per class (owner's example, 2026-12-01): every Fee Type x Period 1-3 of a year ---------- */
+    function feeGridHtml() {
+        const g = state.grid, years = Math.max(1, Math.ceil(state.terms.length / 3));
+        const short = g && state.shortCourses && state.shortCourses.has(g.course);
+        const sc = state.gridScope || {};
+        return `<div class="fin-rc-title">Fee structure per course</div>
+            <p class="fin-info">Choose the course, year and batch, type the amount of each fee per period, then Save Fee Structure. An empty box means that fee is not charged in that period.
+                Leave Batch, Group and Cohort empty for amounts that apply to everyone; a batch, group or cohort amount takes the place of the general one for those students.</p>
+            <small class="fin-note">Fee types and voteheads are set up under Fee Setup (Manage Finance &gt; Fee Setup).</small>
+            <form id="finGridForm" data-form="grid-save" data-no-save-question class="fin-rc-form" autocomplete="off">
+              <div class="fin-rep-grid">
+                <div>${frow('Course', `<select name="course" data-act="grid-load">${courseOptions(g ? g.course : '', '-- select one --')}</select>`)}
+                    ${frow('Batch', `<select name="batch" data-act="grid-load">${scopeOptions(state.scopeLists.batches, sc.batch, '-- all batches --')}</select>`)}
+                    ${frow('Group', `<select name="studentType" data-act="grid-load">${scopeOptions(state.scopeLists.groups, sc.studentType, '-- all groups --')}</select>`, 'The Student Type.')}
+                    ${frow('Cohort Name', `<select name="cohort" data-act="grid-load">${scopeOptions(state.scopeLists.cohorts, sc.cohort, '-- all cohorts --')}</select>`, 'A student list of Fee Setup &gt; Lists.')}
+                    ${frow('Replicate for', `<select name="replicate" multiple size="3" class="fin-multi">${state.courses.filter(c => !g || c !== g.course).map(c => `<option>${esc(c)}</option>`).join('')}</select>`,
+                        'Optional: hold Ctrl and click to save the same amounts for other courses too.')}</div>
+                <div>${frow('Year', short ? '<input readonly value="Short course: the whole course">' : `<select name="year" data-act="grid-load">${Array.from({ length: years }, (_, i) =>
+                        `<option value="${i + 1}"${g && Number(state.gridYear) === i + 1 ? ' selected' : ''}>YEAR ${i + 1}</option>`).join('')}</select>`)}
+                    ${frow('Period', `<input readonly value="${short ? 'One period (SEMESTER 1, the whole course)' : '-- three periods structure --' + (g ? ' (' + g.terms.join(', ') + ')' : '')}">`)}
+                    ${frow('Cohort Filter', `<select name="cohortFilter" data-act="grid-load">${['ALL STUDENTS', 'NEW STUDENTS', 'CONTINUING STUDENTS'].map(v =>
+                        `<option value="${v === 'ALL STUDENTS' ? '' : v}"${(sc.cohortFilter || '') === (v === 'ALL STUDENTS' ? '' : v) ? ' selected' : ''}>${v}</option>`).join('')}</select>`,
+                        'New students = not yet billed in an earlier period.')}</div>
+              </div>
+              ${g ? `<div class="table-wrap"><table class="data-table fin-table fin-grid"><thead><tr><th>Fee</th>${g.terms.map((t, i) => `<th class="fin-num">Period ${i + 1}<br><small>${esc(t)}</small></th>`).join('')}<th>Income Class</th></tr></thead><tbody>
+                ${g.fees.map((f, r) => `<tr data-fee="${esc(f.name)}"><td>${esc(f.name)}${f.old ? ' <small>(not a Fee Type)</small>' : ''}</td>
+                    ${g.terms.map(t => `<td><input type="number" min="0" step="0.01" data-term="${esc(t)}" value="${g.amounts[f.name] && g.amounts[f.name][t] != null ? g.amounts[f.name][t] : ''}"${mayEdit() ? '' : ' disabled'}></td>`).join('')}
+                    <td><select data-class${can('finance', 'setup') && !f.old ? '' : ' disabled'}>${g.incomeClasses.map(c => `<option${(f.incomeClass || 'DEFAULT').toUpperCase() === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></td></tr>`).join('')
+                    || `<tr><td colspan="${g.terms.length + 2}">No Fee Types yet: add them in Fee Setup &gt; Fee Types.</td></tr>`}
+                </tbody><tfoot><tr><th>Total</th>${g.terms.map(t => `<th class="fin-num" data-total="${esc(t)}"></th>`).join('')}<th></th></tr></tfoot></table></div>
+                ${mayEdit() ? `<div class="fin-actions"><button type="submit" class="btn-submit fin-save">Save Fee Structure</button>
+                    <button type="button" class="btn-secondary" data-act="grid-view">View Fee Structure</button></div>` : ''}`
+                : '<p class="fin-note"><i>Choose the course to see its fee structure.</i></p>'}
+            </form>`;
+    }
+
+    const scopeOptions = (list, chosen, blank) => `<option value="">${blank}</option>` +
+        [...new Set([...(list || []), ...(chosen ? [chosen] : [])])].map(v => `<option value="${esc(v)}"${v === chosen ? ' selected' : ''}>${esc(v)}</option>`).join('');
+    const scopeQuery = sc => ['batch', 'studentType', 'cohort', 'cohortFilter'].filter(k => sc[k]).map(k => `&${k}=${encodeURIComponent(sc[k])}`).join('');
+    const scopeText = f => [f.batch && 'batch ' + f.batch, f.studentType && 'group ' + f.studentType, f.cohort && 'cohort ' + f.cohort,
+        f.cohortFilter && f.cohortFilter.toLowerCase()].filter(Boolean).join(', ');
+    // The batches (Settings > Batches, and those students have), groups (Student Types) and cohorts (student lists)
+    async function loadScopeLists() {
+        if (state.scopeLists && state.scopeLists.loaded) return;
+        const read = key => api('GET', '/stores/settings/' + key).then(r => ((r && r.items) || []).map(i => i.name || i.label || i.title).filter(Boolean)).catch(() => []);
+        const [batches, groups, intakes, choices] = await Promise.all([read('batches'), read('studentTypes'), read('enrollmentTypes'),
+            state.choices ? state.choices : call('GET', '/report-choices').catch(() => ({ batches: [], lists: [] }))]);
+        state.choices = state.choices || choices;
+        // as set up in the system: Settings > Batches, Student Types and Enrollment (plus any value students already have)
+        state.scopeLists = { loaded: true, batches: [...new Set([...batches, ...(choices.batches || [])])], groups,
+            intakes: [...new Set([...intakes, ...(choices.intakes || [])])], cohorts: choices.lists || [] };
+    }
+
+    function gridTotals() {
+        const g = state.grid;
+        if (!g) return;
+        for (const t of g.terms) {
+            const sum = [...document.querySelectorAll(`#finGridForm input[data-term="${CSS.escape(t)}"]`)].reduce((s, i) => s + (Number(i.value) || 0), 0);
+            const cell = document.querySelector(`#finGridForm [data-total="${CSS.escape(t)}"]`);
+            if (cell) cell.textContent = kes(sum);
+        }
+    }
+
+    async function loadGrid() {
+        const form = document.getElementById('finGridForm');
+        const course = form.elements.course.value;
+        if (!course) { state.grid = null; return show('fees'); }
+        const short = state.shortCourses && state.shortCourses.has(course);
+        state.gridYear = short ? 1 : (form.elements.year ? form.elements.year.value : 1) || 1;
+        state.gridScope = Object.fromEntries(['batch', 'studentType', 'cohort', 'cohortFilter'].map(k => [k, form.elements[k] ? form.elements[k].value : '']));
+        try {
+            state.grid = await call('GET', `/fee-grid?course=${encodeURIComponent(course)}&year=${state.gridYear}${short ? '&short=1' : ''}${scopeQuery(state.gridScope)}`);
+            await show('fees');
+            gridTotals();
+        } catch (err) { fail(err); }
+    }
+
+    async function saveGrid(form) {
+        const g = state.grid;
+        if (!g) return;
+        const rows = [...form.querySelectorAll('tr[data-fee]')].map(tr => ({ item: tr.dataset.fee,
+            incomeClass: (tr.querySelector('select[data-class]') || {}).value || '',
+            amounts: Object.fromEntries([...tr.querySelectorAll('input[data-term]')].map(i => [i.dataset.term, i.value.trim()])) }));
+        if (rows.some(r => Object.values(r.amounts).some(v => v !== '' && (!Number.isFinite(Number(v)) || Number(v) < 0)))) return showToast('Amounts must be numbers (0 or more).', 'warning');
+        const replicateFor = [...form.elements.replicate.selectedOptions].map(o => o.value);
+        const filled = rows.filter(r => Object.values(r.amounts).some(v => v !== '')).length;
+        const sc = state.gridScope || {};
+        if (!await fewaConfirm(`Save the fee structure of ${g.course} (${g.terms.join(', ')})${scopeText(sc) ? ' for ' + scopeText(sc) : ' for everyone'}: ${filled} fee${filled === 1 ? '' : 's'} with amounts?` +
+            (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Fees already posted to students stay as they are.')) return;
+        try {
+            const r = await call('PUT', '/fee-grid', { course: g.course, year: state.gridYear, short: g.terms.length === 1, rows, replicateFor, ...sc });
+            showToast(`Fee structure saved: ${r.added} added, ${r.changed} changed, ${r.removed} taken off${r.classes ? `, ${r.classes} income class(es)` : ''}.`);
+            loadGrid();
+        } catch (err) { fail(err); }
+    }
+
+    /* Upload fee structures from Excel: one fee per row (course, fee, period, amount) */
+    const FS_TEMPLATE = 'fee-structure-template.xlsx';
+    const fsColumns = () => [
+        { field: 'course', title: 'Course', required: true, choices: state.courses },
+        { field: 'fee', title: 'Fee', required: true, choices: (state.feeTypes || []).map(f => f.name) },
+        { field: 'period', title: 'Period', required: true, choices: state.terms, help: 'e.g. SEMESTER 1 (a short course: SEMESTER 1 = the whole course)' },
+        { field: 'amount', title: 'Amount (KES)', required: true },
+        { field: 'batch', title: 'Batch', choices: (state.scopeLists || {}).batches || [], help: 'Optional: only for this batch (empty = every batch)' },
+        { field: 'studentType', title: 'Group', choices: (state.scopeLists || {}).groups || [], help: 'Optional: the Student Type (empty = every group)' },
+        { field: 'cohort', title: 'Cohort', choices: (state.scopeLists || {}).cohorts || [], help: 'Optional: a student list of Fee Setup > Lists' },
+        { field: 'cohortFilter', title: 'Cohort Filter', choices: ['NEW STUDENTS', 'CONTINUING STUDENTS'], help: 'Optional: empty = all students' }];
+    const feeUploadHtml = () => mayEdit() ? `<div class="fin-rep-head">Upload fee structures from Excel</div>
+        <p class="fin-info">Fill in the fee structure template, one fee per row, then upload it.</p>
+        <div class="fin-fs-upload">
+            <div class="fin-fs-card"><span class="fin-xl">X</span><div><b>Fee structure template</b><br><small>Course, fee, period and amount per row; batch, group, cohort and cohort filter if needed.</small></div>
+                <button type="button" class="btn-secondary" data-act="fs-template">Download</button></div>
+            <label class="fin-fs-drop" id="finFsDrop">&#9729;&#8593;<br><u>Choose the filled-in fee structure file</u><input type="file" id="finFsFile" accept=".xlsx,.xls" hidden><br><small id="finFsName"></small></label>
+            <div class="fin-fs-notes"><small>Excel (.xlsx or .xls), up to 10 MB</small><small>Amounts replace the class's current structure</small></div>
+            <button type="button" class="btn-submit fin-save" data-act="fs-upload">Upload fee structures</button>
+            <div id="finFsResult"></div>
+        </div>` : '';
+
+    async function uploadFeeFile() {
+        const file = state.fsFile, out = document.getElementById('finFsResult');
+        if (!file) return showToast('Choose the filled-in fee structure file first.', 'warning');
+        if (file.size > 10 * 1024 * 1024) return showToast('The file is larger than 10 MB.', 'warning');
+        let rows;
+        try { rows = await FewaExcel.read(file, FS_TEMPLATE); }
+        catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.template ? err.message : 'The file could not be read. Save it as .xlsx from Excel and try again.')}</p>`; return; }
+        const { missingColumns, people } = FewaExcel.check(rows, fsColumns());
+        if (missingColumns.length) { out.innerHTML = `<p class="fin-note fin-bad">Nothing was uploaded: these columns are missing: ${esc(missingColumns.join(', '))}.</p>`; return; }
+        const good = people.filter(p => !p.problems.length);
+        if (!good.length) { out.innerHTML = '<p class="fin-note fin-bad">No row can be uploaded:</p><ul class="fin-help">' + people.map(p => `<li>Row ${p.line}: ${esc(p.problems.join('; '))}</li>`).join('') + '</ul>'; return; }
+        if (!await fewaConfirm(`Upload ${good.length} fee structure row${good.length === 1 ? '' : 's'} from ${file.name}? The amounts replace the current ones for those fees and periods.` +
+            (good.length < people.length ? `\n\n${people.length - good.length} row(s) with problems will be skipped.` : ''))) return;
+        out.innerHTML = '<p class="fin-note">Uploading...</p>';
+        try {
+            const r = await call('POST', '/fee-structure-upload', { rows: good.map(p => ({ line: p.line, ...p.values })) });
+            const all = [...people.filter(p => p.problems.length).map(p => ({ line: p.line, ok: false, text: p.problems.join('; ') })), ...r.results].sort((a, b) => a.line - b.line);
+            out.innerHTML = `<p class="fin-note"><b class="${r.saved ? 'fin-good' : 'fin-bad'}">${r.saved} of ${all.length} row(s) saved.</b></p><ul class="fin-help">${all.map(x => `<li class="${x.ok ? 'fin-good' : 'fin-bad'}">Row ${x.line}: ${esc(x.text)}</li>`).join('')}</ul>`;
+            if (state.grid) { const g = await call('GET', `/fee-grid?course=${encodeURIComponent(state.grid.course)}&year=${state.gridYear}${state.grid.terms.length === 1 ? '&short=1' : ''}${scopeQuery(state.gridScope || {})}`); state.grid = g; }
+        } catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.message)}</p>`; }
+    }
+
+    /* ---------- Invoice (owner's example, 2026-12-01): billing, reversals, debit and credit notes ----------
+       Bill students (post the fee structure), reverse a receipt or an invoice, debit / credit notes, import journals from
+       Excel, reverse many receipts from Excel. (No QuickBooks: the system is not connected to QuickBooks.) */
+    const JOURNAL_TEMPLATE = 'journals-template.xlsx', REVERSAL_TEMPLATE = 'bulk-reversal-template.xlsx';
+    const journalColumns = () => [
+        { field: 'admNo', title: 'Registration number', required: true },
+        { field: 'term', title: 'Period', required: true, choices: state.terms },
+        { field: 'amount', title: 'Amount', required: true },
+        { field: 'feeType', title: 'Fee type', required: true, choices: (state.feeTypes || []).map(f => f.name) },
+        { field: 'type', title: 'Dr/Cr', required: true, choices: ['Dr', 'Cr'], help: 'Dr = debit note (adds to the balance), Cr = credit note (reduces it)' },
+        { field: 'reason', title: 'Reason', required: true },
+        { field: 'date', title: 'Effective date', kind: 'date', help: 'Optional, day/month/year (empty = today)' }];
+    const reversalColumns = () => [{ field: 'receiptNo', title: 'Receipt number', required: true }, { field: 'reason', title: 'Reason', required: true }];
+    const uploadBox = (key, title, sub, chooseText, note) => `<div class="fin-fs-upload">
+            <div class="fin-fs-card"><span class="fin-xl">X</span><div><b>${title}</b><br><small>${sub}</small></div>
+                <button type="button" class="btn-secondary" data-act="inv-template" data-key="${key}">Download</button></div>
+            <label class="fin-fs-drop" data-drop="${key}">&#9729;&#8593;<br><u>${chooseText}</u><input type="file" data-file="${key}" accept=".xlsx,.xls" hidden><br><small data-name="${key}"></small></label>
+            <div class="fin-fs-notes"><small>Excel (.xlsx or .xls), up to 10 MB</small><small>${note}</small></div></div>`;
+
+    async function invoiceTab() {
+        await loadScopeLists();
+        if (!state.feeTypes) state.feeTypes = await call('GET', '/fee-types').catch(() => []);
+        state.voteHeads = await call('GET', '/vote-heads').catch(() => []);
+        const years = Math.max(1, Math.ceil(state.terms.length / 3));
+        const opt = (list, blank) => `<option value="">${blank}</option>` + list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+        return {
+            html: `<div class="fin-rc-title">Billing, reversals and credit notes</div>
+            <div class="fin-rep-grid">
+              <div>
+                <div class="fin-rep-head">Bill students</div>
+                <p class="fin-info">Choose the course, batch and period, then Preview to see who will be billed before you post.</p>
+                <form id="finBillForm" data-form="bill" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  ${frow('Course', `<select name="course">${courseOptions('', '-- include all --')}</select>`)}
+                  ${frow('Year', `<select name="year" data-act="bill-year"><option value="">-- all classes --</option>${Array.from({ length: years }, (_, i) => `<option value="${i + 1}">YEAR ${i + 1}</option>`).join('')}</select>`,
+                      'Choose a year to see only its periods; leave "-- all classes --" for every period.')}
+                  ${frow('Batch', `<select name="batch">${opt(state.scopeLists.batches, '-- all batches --')}</select>`)}
+                  ${frow('Period', `<select name="term" required>${termOptions(state.term)}</select>`)}
+                  ${frow('Student', `<div class="fin-find"><input id="finBillFind" type="search" placeholder="name or admission number (optional)"><div id="finBillFindList" class="fin-found"></div></div>`,
+                      state.billStudent ? `Only <b>${esc(state.billStudent.name)}</b> <button type="button" class="fin-link" data-act="bill-clear" style="display:inline">(clear)</button>` : 'Optional: to bill one student, pick them from the list as you type.', 'finBillFind')}
+                  ${frow('', `<div class="fin-actions">${mayAdd() ? '<button type="button" class="btn-submit fin-save" data-act="bill-post">Post pending fees</button>' : ''}
+                      <button type="submit" class="btn-secondary">Preview</button></div>
+                      <small class="fin-note"><button type="button" class="fin-link" data-act="tab" data-tab="fees" style="display:inline">Fee structures</button> &middot;
+                      <button type="button" class="fin-link" data-act="tab" data-tab="payments" style="display:inline">Statements and reports</button></small>`)}
+                </form>
+                <div id="finBillOut"></div>
+                ${mayVoid() ? `<div class="fin-rep-head">Reverse a receipt or invoice</div>
+                <p class="fin-info">Type the number of the receipt or invoice to reverse. It is checked and shown to you before anything is reversed.</p>
+                <form data-form="rev" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  ${frow('Receipt no.', `<div class="fin-with-btn"><input name="receipt" placeholder="receipt number"><button type="button" class="btn-delete fin-red" data-act="rev-receipt">Reverse receipt</button></div>`)}
+                  ${frow('Invoice no.', `<div class="fin-with-btn"><input name="invoice" placeholder="invoice number, e.g. INV-HD01/001/2026-S1"><button type="button" class="btn-delete fin-red" data-act="rev-invoice">Reverse invoice</button></div>`)}
+                </form><div id="finRevOut"></div>` : ''}
+              </div>
+              <div>
+                ${mayAdd() ? `<div class="fin-rep-head">Debit and credit notes</div>
+                <p class="fin-info">Choose debit (adds to the balance) or credit (reduces it), the student, the fee and the amount.</p>
+                <form id="finNoteForm" data-form="note" data-no-save-question class="fin-rc-form" autocomplete="off">
+                  ${frow('Type', `<select name="type"><option value="debit">Debit note - adds to the student's balance</option>${mayEdit() ? '<option value="credit">Credit note - reduces the student\'s balance</option>' : ''}</select>`)}
+                  ${frow('Student', `<div class="fin-find"><input id="finNoteFind" type="search" placeholder="name or admission number"><div id="finNoteFindList" class="fin-found"></div></div>`,
+                      state.noteStudent ? `Chosen: <b>${esc(state.noteStudent.name)} (${esc(state.noteStudent.admNo)})</b>` : '', 'finNoteFind')}
+                  ${frow('Fee type', `<div class="fin-with-btn"><select name="feeType" data-act="note-fee">${opt((state.feeTypes || []).map(f => f.name), '-- select one --')}</select>
+                      ${can('finance', 'setup') ? '<button type="button" class="btn-secondary btn-small" data-act="note-add-fee" title="Add a fee type (Fee Setup > Fee Types)">+</button>' : ''}</div>`)}
+                  ${frow('Sub fee type', '<select name="subFee" id="finNoteSub"><option value=""></option></select>', 'Optional: only for a fee under the fee type above (its vote heads).')}
+                  ${frow('Amount', '<input name="amount" type="number" min="0.01" step="0.01">')}
+                  ${frow('Period and batch', `<div class="fin-two"><select name="term">${termOptions(state.term)}</select><select name="batch" disabled title="The student's batch"><option>${esc(state.noteStudent ? state.noteStudent.batch || '- no batch -' : '-- select one --')}</option></select></div>`)}
+                  ${frow('Reason', '<input name="reason" maxlength="300" placeholder="why this note is posted">')}
+                  ${frow('', '<button type="submit" class="btn-submit fin-save">Post note</button>')}
+                </form>
+                <div class="fin-rep-head">Import journals and credit notes</div>
+                <p class="fin-info">Post many debit notes, credit notes or journals at once from the template.</p>
+                ${uploadBox('journals', 'Journals template', 'Registration number, period, amount, fee type, Dr/Cr, reason and effective date per row.', 'Choose the filled-in journals file', 'A row without a registration number is skipped')}
+                <div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="inv-upload" data-key="journals">Upload journals</button></div>
+                <div data-out="journals"></div>` : ''}
+                ${mayVoid() ? `<div class="fin-rep-head">Reverse many receipts</div>
+                <p class="fin-info">Reverse a list of receipts at once: one receipt number and reason per row. Check the file first; nothing is reversed until you confirm.</p>
+                ${uploadBox('reversals', 'Bulk reversal template', 'Receipt number and reason per row.', 'Choose the filled-in reversals file', 'A row without a receipt number is skipped')}
+                <div class="fin-actions"><button type="button" class="btn-secondary" data-act="inv-upload" data-key="reversals">Check file</button></div>
+                <div data-out="reversals"></div>` : ''}
+              </div>
+            </div>`,
+            after() {
+                finder('finBillFind', async id => { try { const st = await call('GET', '/student/' + encodeURIComponent(id)); state.billStudent = st.student; show('invoice'); } catch (err) { fail(err); } });
+                if (document.getElementById('finNoteFind')) finder('finNoteFind', async id => { try { const st = await call('GET', '/student/' + encodeURIComponent(id)); state.noteStudent = st.student; show('invoice'); } catch (err) { fail(err); } });
+                state.invFiles = {};
+                document.querySelectorAll('[data-file]').forEach(input => {
+                    const key = input.dataset.file, drop = document.querySelector(`[data-drop="${key}"]`);
+                    const take = f => { state.invFiles[key] = f || null; document.querySelector(`[data-name="${key}"]`).textContent = f ? f.name : ''; };
+                    input.addEventListener('change', () => take(input.files[0]));
+                    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+                    drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+                    drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); take(e.dataTransfer.files[0]); });
+                });
+            }
+        };
+    }
+
+    // Bill students: preview (who gets what) or post
+    async function billStudents(post) {
+        const f = document.getElementById('finBillForm'), out = document.getElementById('finBillOut');
+        const body = { term: f.elements.term.value, course: f.elements.course.value, batch: f.elements.batch.value, studentId: state.billStudent ? state.billStudent.id : '' };
+        if (!body.term) return showToast('Choose the period.', 'warning');
+        try {
+            const p = await call('POST', '/post-fees', { ...body, preview: true });
+            if (!post) {
+                out.innerHTML = p.charges ? `<div class="fin-totals"><b>${p.charges} fee${p.charges === 1 ? '' : 's'} for ${p.students} student${p.students === 1 ? '' : 's'}: ${kes(p.total)}</b></div>
+                    <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>AdmNo</th><th>Fee</th><th class="fin-num">Amount</th></tr></thead><tbody>
+                    ${p.lines.map(l => `<tr><td>${esc(l.admNo)}</td><td>${esc(l.fee)}</td><td class="fin-num">${kes(l.amount)}</td></tr>`).join('')}</tbody></table></div>`
+                    : '<p class="fin-note">Nothing pending: everyone chosen is already billed for this period, or the course has no fee structure for it.</p>';
+                return;
+            }
+            if (!p.charges) return showToast('Nothing pending to post for these choices.', 'warning');
+            if (!await fewaConfirm(`Post ${p.charges} fee${p.charges === 1 ? '' : 's'} (${kes(p.total)}) to ${p.students} student${p.students === 1 ? '' : 's'} for ${body.term}?\n\nA fee is never billed twice to the same student in the same period.`)) return;
+            const r = await call('POST', '/post-fees', body);
+            showToast(`${r.charges} fee${r.charges === 1 ? '' : 's'} posted to ${r.students} student${r.students === 1 ? '' : 's'} (${kes(r.total)}).`);
+            out.innerHTML = `<p class="fin-note fin-good"><b>Posted:</b> ${r.charges} fees, ${r.students} students, ${kes(r.total)}.</p>`;
+        } catch (err) { fail(err); }
+    }
+
+    async function invUpload(key) {
+        const file = (state.invFiles || {})[key], out = document.querySelector(`[data-out="${key}"]`);
+        if (!file) return showToast('Choose the filled-in file first.', 'warning');
+        if (file.size > 10 * 1024 * 1024) return showToast('The file is larger than 10 MB.', 'warning');
+        const tpl = key === 'journals' ? JOURNAL_TEMPLATE : REVERSAL_TEMPLATE;
+        let rows;
+        try { rows = await FewaExcel.read(file, tpl); }
+        catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.template ? err.message : 'The file could not be read. Save it as .xlsx from Excel and try again.')}</p>`; return; }
+        const { missingColumns, people } = FewaExcel.check(rows, key === 'journals' ? journalColumns() : reversalColumns());
+        if (missingColumns.length) { out.innerHTML = `<p class="fin-note fin-bad">Nothing was uploaded: these columns are missing: ${esc(missingColumns.join(', '))}.</p>`; return; }
+        const good = people.filter(p => !p.problems.length);
+        const list = items => `<ul class="fin-help">${items.sort((a, b) => a.line - b.line).map(x => `<li class="${x.ok ? 'fin-good' : 'fin-bad'}">Row ${x.line}: ${esc(x.text)}</li>`).join('')}</ul>`;
+        const bad = people.filter(p => p.problems.length).map(p => ({ line: p.line, ok: false, text: p.problems.join('; ') }));
+        if (!good.length) { out.innerHTML = '<p class="fin-note fin-bad">No row can be used.</p>' + list(bad); return; }
+        try {
+            if (key === 'journals') {
+                if (!await fewaConfirm(`Post ${good.length} journal${good.length === 1 ? '' : 's'} from ${file.name}?${bad.length ? `\n\n${bad.length} row(s) with problems will be skipped.` : ''}`)) return;
+                const r = await call('POST', '/journals-upload', { rows: good.map(p => ({ line: p.line, ...p.values, type: /^c/i.test(p.values.type) ? 'credit' : 'debit' })) });
+                out.innerHTML = `<p class="fin-note"><b>${r.posted} of ${people.length} posted.</b></p>` + list([...bad, ...r.results]);
+                return;
+            }
+            const rowsOut = good.map(p => ({ line: p.line, ...p.values }));
+            const check = await call('POST', '/receipts-reverse', { rows: rowsOut, check: true });
+            state.pendingReversal = check.ok ? rowsOut.filter(r => check.results.find(x => x.line === r.line && x.ok)) : [];
+            out.innerHTML = `<p class="fin-note"><b>${check.ok} of ${people.length} can be reversed.</b></p>` + list([...bad, ...check.results]) +
+                (check.ok ? `<div class="fin-actions"><button type="button" class="btn-delete fin-red" data-act="rev-many">Reverse ${check.ok} receipt${check.ok === 1 ? '' : 's'}</button></div>` : '');
+        } catch (err) { out.innerHTML = `<p class="fin-note fin-bad">${esc(err.message)}</p>`; }
     }
 
     // The fee items offered for a course: the active Fee Types of Fee Setup that apply to it (none chosen yet: all)
@@ -706,6 +1448,8 @@
                 <tr><th>Amount</th><td colspan="3"><b>${kes(payment.amount)}</b></td></tr>
                 <tr><th>Payment method</th><td>${esc(METHOD_NAME[payment.method] || payment.method)}</td><th>Reference</th><td>${esc(payment.reference) || '-'}</td></tr>
                 ${payment.depositTo ? `<tr><th>Deposited to</th><td colspan="3">${esc(payment.depositTo)}</td></tr>` : ''}
+                ${payment.receiptingModel === 'CASH' ? `<tr><th>Receipting model</th><td colspan="3">Cash basis: income for <b>${esc(payment.incomeFee)}</b> (not against the fee balance)</td></tr>` : ''}
+                ${payment.bankCharges ? `<tr><th>Bank charges</th><td colspan="3">${kes(payment.bankCharges)}</td></tr>` : ''}
                 ${payment.term ? `<tr><th>Semester</th><td colspan="3">${esc(payment.term)}</td></tr>` : ''}
                 ${payment.note ? `<tr><th>Narration</th><td colspan="3">${esc(payment.note)}</td></tr>` : ''}
                 ${balance === null ? '' : `<tr><th>Fee balance now</th><td colspan="3">${balance > 0 ? kes(balance) + ' due' : balance < 0 ? kes(-balance) + ' paid in advance' : 'Fully paid'}</td></tr>`}
@@ -718,7 +1462,7 @@
         const st = state.statement;
         if (!st) return;
         const lines = [...st.charges.filter(c => !c.voided).map(c => ({ at: c.createdAt, text: `${c.description}${c.term ? ' (' + c.term + ')' : ''}`, debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0 })),
-            ...st.payments.filter(p => !p.voided).map(p => ({ at: p.paidOn, text: `Payment ${p.receiptNo} - ${METHOD_NAME[p.method] || p.method}${p.reference ? ' ' + p.reference : ''}`, debit: 0, credit: p.amount }))]
+            ...st.payments.filter(p => !p.voided && p.receiptingModel !== 'CASH').map(p => ({ at: p.paidOn, text: `Payment ${p.receiptNo} - ${METHOD_NAME[p.method] || p.method}${p.reference ? ' ' + p.reference : ''}`, debit: 0, credit: p.amount }))]
             .sort((a, b) => String(a.at).localeCompare(String(b.at)));
         let running = 0;
         overlay(`${letterhead('FEE STATEMENT')}<p><b>${esc(st.student.name)}</b> (${esc(st.student.admNo)})<br>${esc(st.student.course || '')}<br><small>Printed ${esc(date(today()))}</small></p>
@@ -804,6 +1548,143 @@
             try { await call('DELETE', '/fee-structure/' + encodeURIComponent(el.dataset.id)); show('fees'); } catch (err) { fail(err); }
         },
         'post-confirm': confirmPost,
+        // Invoice tab
+        'bill-year': el => {
+            const y = Number(el.value), box = document.querySelector('#finBillForm select[name=term]');
+            const list = y ? state.terms.filter(t => Math.ceil((Number((t.match(/\d+/) || [])[0]) || 0) / 3) === y) : state.terms;
+            box.innerHTML = list.map(t => `<option>${esc(t)}</option>`).join('');
+        },
+        'bill-clear': () => { state.billStudent = null; show('invoice'); },
+        'bill-post': () => billStudents(true),
+        'rev-receipt': async () => {
+            const no = document.querySelector('[data-form="rev"]').elements.receipt.value.trim(), out = document.getElementById('finRevOut');
+            if (!no) return showToast('Type the receipt number.', 'warning');
+            try {
+                const p = (await call('GET', `/payments?q=${encodeURIComponent(no)}&voided=yes&limit=20`)).find(x => x.receiptNo.toUpperCase() === no.toUpperCase());
+                if (!p) return showToast(`No receipt ${no} was found.`, 'warning');
+                out.innerHTML = `<div class="fin-card"><div><b>${esc(p.receiptNo)}</b> ${esc(p.studentName)} (${esc(p.admNo)})<br><small>${esc(date(p.paidOn))} &middot; ${esc(METHOD_NAME[p.method] || p.method)} ${esc(p.reference || '')}</small></div><div><b>${kes(p.amount)}</b>${p.voided ? '<br><small class="fin-bad">already reversed</small>' : ''}</div></div>`;
+                if (p.voided) return;
+                const reason = prompt(`Reverse receipt ${p.receiptNo} (${kes(p.amount)} from ${p.studentName})?\n\nIt stays on record as reversed. Reason:`);
+                if (reason === null) return;
+                await call('POST', `/payment/${encodeURIComponent(p.id)}/void`, { reason });
+                showToast(`Receipt ${p.receiptNo} reversed.`);
+                out.innerHTML = `<p class="fin-note fin-good">Receipt ${esc(p.receiptNo)} reversed.</p>`;
+            } catch (err) { fail(err); }
+        },
+        'rev-invoice': async () => {
+            const no = document.querySelector('[data-form="rev"]').elements.invoice.value.trim(), out = document.getElementById('finRevOut');
+            if (!no) return showToast('Type the invoice number.', 'warning');
+            try {
+                const inv = await call('GET', '/invoice?no=' + encodeURIComponent(no));
+                out.innerHTML = invoiceHtml({ ...inv, name: inv.student.name, admNo: inv.student.admNo, total: inv.charged, lines: inv.fees });
+                const reason = prompt(`Reverse invoice ${inv.invoiceNo} (${inv.student.name}, ${inv.term}): all its fees, ${kes(inv.charged)}?\n\nThey stay on record as reversed. Reason:`);
+                if (reason === null) return;
+                const r = await call('POST', '/invoice-reverse', { no: inv.invoiceNo, reason });
+                showToast(`Invoice ${inv.invoiceNo} reversed: ${r.reversed} fee${r.reversed === 1 ? '' : 's'}, ${kes(r.total)}.`);
+                out.innerHTML = `<p class="fin-note fin-good">Invoice ${esc(inv.invoiceNo)} reversed (${r.reversed} fees, ${kes(r.total)}).</p>`;
+            } catch (err) { fail(err); }
+        },
+        'note-fee': el => {
+            const subs = (state.voteHeads || []).filter(v => v.feeType && v.feeType.toLowerCase() === String(el.value).toLowerCase());
+            document.getElementById('finNoteSub').innerHTML = '<option value=""></option>' + subs.map(v => `<option>${esc(v.name)}</option>`).join('');
+        },
+        'note-add-fee': () => { const link = document.querySelector('#sidebar [data-open="finance-setup"]'); if (link) link.click(); },
+        'inv-template': async el => {
+            try {
+                if (el.dataset.key === 'journals') await FewaExcel.template(JOURNAL_TEMPLATE, journalColumns(), 'Journals');
+                else await FewaExcel.template(REVERSAL_TEMPLATE, reversalColumns(), 'Reversals');
+            } catch (err) { fail(err); }
+        },
+        'inv-upload': el => invUpload(el.dataset.key),
+        'rev-many': async () => {
+            const rows = state.pendingReversal || [];
+            if (!rows.length) return;
+            if (!await fewaConfirm(`Reverse ${rows.length} receipt${rows.length === 1 ? '' : 's'} now? They stay on record as reversed.`)) return;
+            try {
+                const r = await call('POST', '/receipts-reverse', { rows });
+                document.querySelector('[data-out="reversals"]').innerHTML = `<p class="fin-note fin-good"><b>${r.ok} receipt${r.ok === 1 ? '' : 's'} reversed.</b></p>`;
+                state.pendingReversal = [];
+            } catch (err) { fail(err); }
+        },
+        // Fee structure per class
+        'grid-load': () => loadGrid(),
+        'grid-view': () => { state.feeListOpen = true; const d = document.getElementById('finFeeList'); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); },
+        'fs-template': async () => { try { await FewaExcel.template(FS_TEMPLATE, fsColumns(), 'Fee structure'); } catch (err) { fail(err); } },
+        'fs-upload': uploadFeeFile,
+        // Allocate
+        'alloc-period': el => { allocShares(); state.allocPeriod = el.value; document.getElementById('finAllocBody').innerHTML = allocTable(); allocTotals(); },
+        'alloc-fill': () => {
+            // the receipt over the fees shown, oldest first, after what other receipts paid
+            let left = state.alloc.receipt.amount;
+            const shares = allocShares();
+            for (const f of state.alloc.fees) shares.set(f.id, 0);
+            for (const f of state.alloc.fees.filter(x => !state.allocPeriod || x.term === state.allocPeriod)) {
+                const room = Math.max(0, Math.min(f.most, f.amount - f.byOthers));
+                const give = Math.round(Math.min(left, room) * 100) / 100;
+                shares.set(f.id, give); left -= give;
+            }
+            document.querySelectorAll('.fin-alloc-in').forEach(i => { i.value = shares.get(i.dataset.charge) || ''; });
+            allocTotals();
+        },
+        'alloc-save': async () => {
+            const shares = allocShares();
+            const lines = [...shares].filter(([, v]) => v > 0).map(([chargeId, amount]) => ({ chargeId, amount }));
+            const total = lines.reduce((s, l) => s + l.amount, 0);
+            if (total > state.alloc.receipt.amount) return showToast('The shares add up to more than the receipt.', 'warning');
+            if (!lines.length) return showToast('Type at least one share, or press Back to automatic.', 'warning');
+            if (!await fewaConfirm(`Save the allocation of ${state.alloc.receipt.receiptNo}: ${kes(total)} shared between ${lines.length} fee${lines.length === 1 ? '' : 's'}?`)) return;
+            try { await call('PUT', '/allocation/' + encodeURIComponent(state.alloc.receipt.id), { lines }); showToast('Allocation saved.'); allocList(state.alloc.receipt.receiptNo); }
+            catch (err) { fail(err); }
+        },
+        'alloc-auto': async () => {
+            if (!await fewaConfirm(`Put ${state.alloc.receipt.receiptNo} back to automatic (oldest fees first)?`)) return;
+            try { await call('PUT', '/allocation/' + encodeURIComponent(state.alloc.receipt.id), { lines: [] }); showToast('Back to automatic.'); allocList(state.alloc.receipt.receiptNo); }
+            catch (err) { fail(err); }
+        },
+        // Report
+        'rep-clear-student': () => { state.repStudent = null; show('payments'); },
+        'rep-statement': studentStatementPdf,
+        'rep-explain': async () => {
+            if (!state.repStudent) return showToast('Choose the student first.', 'warning');
+            try { document.getElementById('finRepOut').innerHTML = explainHtml(await call('GET', '/explain/' + encodeURIComponent(state.repStudent.id))); } catch (err) { fail(err); }
+        },
+        'rep-reprocess': async () => {
+            if (!state.repStudent) return showToast('Choose the student first.', 'warning');
+            if (!await fewaConfirm(`Reprocess the receipts of ${state.repStudent.name}? Shares on fees that were reversed go back to automatic.`)) return;
+            try { const r = await call('POST', '/reprocess/' + encodeURIComponent(state.repStudent.id)); document.getElementById('finRepOut').innerHTML = explainHtml(r, r.fixed); } catch (err) { fail(err); }
+        },
+        'rep-receipt': async () => {
+            const no = document.querySelector('[data-form="rep-doc"]').elements.receipt.value.trim();
+            if (!no) return showToast('Type the receipt number.', 'warning');
+            try {
+                const found = (await call('GET', `/payments?q=${encodeURIComponent(no)}&voided=yes&limit=20`)).find(p => p.receiptNo.toUpperCase() === no.toUpperCase());
+                if (!found) return showToast(`No receipt ${no} was found.`, 'warning');
+                state.register = [found, ...state.register.filter(p => p.id !== found.id)];
+                showReceipt(found);
+            } catch (err) { fail(err); }
+        },
+        'rep-invoice': async () => {
+            const no = document.querySelector('[data-form="rep-doc"]').elements.invoice.value.trim();
+            if (!no) return showToast('Type the invoice number.', 'warning');
+            try {
+                const inv = await call('GET', '/invoice?no=' + encodeURIComponent(no));
+                const r = { ...inv, name: inv.student.name, admNo: inv.student.admNo, total: inv.charged, lines: inv.fees };
+                document.getElementById('finRepOut').innerHTML = invoiceHtml(r);
+                pdfOut('Invoice', [{ heading: `INVOICE ${inv.invoiceNo}`, text: [`${inv.student.name} (${inv.student.admNo}) · ${inv.student.course}`, `Period: ${inv.term}`],
+                    head: ['Fee', 'Amount', 'Paid', 'Balance'], body: inv.fees.map(l => [l.description, kes(l.amount), kes(l.paid), kes(l.balance)]),
+                    foot: ['Total', kes(inv.charged), kes(inv.paid), kes(inv.balance)] }]);
+            } catch (err) { fail(err); }
+        },
+        'rep-run': el => runReport(el.dataset.kind),
+        // Send
+        'send-template': el => {
+            const t = TEMPLATES.find(x => x[0] === el.value);
+            if (!t) return;
+            document.getElementById('finSendSubject').value = t[2];
+            document.getElementById('finSendMessage').value = t[3];
+        },
+        'send-clear-student': () => { state.sendStudent = null; keepSendForm(() => show('send')); },
+        'send-now': sendNow,
         // Dashboard dates
         'dash-range': el => { state.dash = rangeOf(el.dataset.range); show('dashboard'); },
         // Receipt tab
@@ -813,7 +1694,11 @@
             show('receipt');
         },
         'earlier-receipt': () => { const box = document.getElementById('finEarlier'); box.hidden = !box.hidden; if (!box.hidden) document.getElementById('finEarlierBox').focus(); },
-        'more-options': () => { const box = document.getElementById('finMore'); box.hidden = !box.hidden; },
+        'more-options': () => {
+            const box = document.getElementById('finMore');
+            box.hidden = !box.hidden;
+            document.getElementById('finMoreText').textContent = box.hidden ? 'More options' : 'Fewer options';
+        },
         'clear-receipt': () => {
             if (isProspect()) state.prospect = null; else { state.student = null; state.statement = null; }
             show('receipt');
@@ -848,6 +1733,31 @@
     const forms = {
         pay: submitPayment, charge: submitCharge, fee: submitFee, post: previewPost,
         payments: runRegister,
+        'alloc-find': form => { const no = form.elements.receipt.value.trim(); if (!no) return showToast('Type a receipt number.', 'warning'); allocList(no); },
+        'send-prepare': prepareReminders,
+        'grid-save': saveGrid,
+        bill: () => billStudents(false),
+        rev: () => { },
+        note: async form => {
+            if (!state.noteStudent) return showToast('Choose the student first.', 'warning');
+            const d = Object.fromEntries(new FormData(form));
+            if (!d.feeType) return showToast('Choose the fee type.', 'warning');
+            if (!(Number(d.amount) > 0)) return showToast('Type the amount.', 'warning');
+            if (String(d.reason || '').trim().length < 3) return showToast('Say why this note is posted (the reason).', 'warning');
+            if (!await fewaConfirm(`Post a ${d.type} note of ${kes(d.amount)} for ${state.noteStudent.name} (${d.feeType}${d.subFee ? ' - ' + d.subFee : ''}, ${d.term})?\n\n` +
+                `It ${d.type === 'credit' ? 'reduces' : 'adds to'} the student's balance. It can be reversed later.`)) return;
+            try {
+                await call('POST', '/note', { ...d, studentId: state.noteStudent.id });
+                showToast(`${d.type === 'credit' ? 'Credit' : 'Debit'} note posted.`);
+                form.reset();
+            } catch (err) { fail(err); }
+        },
+        'sf-search': form => {
+            if (!state.statement) return showToast('Choose the student first.', 'warning');
+            state.sfBatch = form.elements.batch.value; state.sfPeriod = form.elements.period.value;
+            show('statement');
+        },
+        'rep-student': () => { }, 'rep-doc': () => { }, 'rep-year': () => { },
         dash: form => {
             const data = Object.fromEntries(new FormData(form));
             if (!data.from || !data.to) return showToast('Choose both dates.', 'warning');
@@ -874,6 +1784,11 @@
             }
             const el = event.target.closest('select[data-act]');
             if (el && actions[el.dataset.act]) actions[el.dataset.act](el);
+        });
+        // Allocate: the total follows the shares being typed
+        app().addEventListener('input', event => {
+            if (event.target.classList.contains('fin-alloc-in')) allocTotals();
+            if (event.target.closest('#finGridForm input[data-term]')) gridTotals();
         });
         app().addEventListener('submit', event => {
             const form = event.target.closest('form[data-form]');

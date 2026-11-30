@@ -22,7 +22,7 @@
             return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
         }
     </script>
-    <link rel="stylesheet" href="styles.css?v=20261201b">
+    <link rel="stylesheet" href="styles.css?v=20261201g">
     <style>
         /* Roll Call Management: the Source Sans look of the newer screens */
         .rc-section, .rc-section * { font-family: 'Source Sans 3', 'Source Sans Pro', 'Segoe UI', Tahoma, sans-serif; }
@@ -272,9 +272,6 @@
                 <ul id="financeSubmenu" class="submenu">
                     <li class="submenu-item" onclick="openSection('finance')">
                         <span class="icon-circle"></span> Payments
-                    </li>
-                    <li class="submenu-item" onclick="openSection('finance-details')">
-                        <span class="icon-circle"></span> Fee Payment Details
                     </li>
                     <li class="submenu-item" onclick="openSection('finance-setup')">
                         <span class="icon-circle"></span> Fee Setup

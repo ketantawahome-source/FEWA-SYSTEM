@@ -12,14 +12,14 @@
     <!-- Reports as PDF files (Report Format PDF): jsPDF with its table add-on, kept in this folder -->
     <script src="vendor/jspdf.umd.min.js" defer></script>
     <script src="vendor/jspdf.plugin.autotable.min.js" defer></script>
-    <script src="report-pdf.js?v=20261125a" defer></script>
+    <script src="report-pdf.js?v=20261201a" defer></script>
     <script src="auth.js"></script>
     <script src="safe-actions.js"></script>
     <script src="backup.js?v=20261104f"></script>
     <script src="email-config.js"></script>
     <script src="backup-page.js?v=20261127a"></script>
-    <script src="finance.js?v=20261201a"></script>
-    <script src="fee-setup.js?v=20261201a"></script>
+    <script src="finance.js?v=20261201i"></script>
+    <script src="fee-setup.js?v=20261201b"></script>
     <script src="icons.js"></script>
     <script src="notify.js"></script>
     <script src="topbar-search.js?v=20261111c"></script>
@@ -28,7 +28,7 @@
     <script>
         requireLogin();
     </script>
-    <link rel="stylesheet" href="styles.css?v=20261201b">
+    <link rel="stylesheet" href="styles.css?v=20261201g">
     <style>
         /* Settings > Organisation Setup > Batches: compact, labels beside the boxes, two columns */
         .batch-page { font-size: 14px; }
@@ -113,9 +113,6 @@
                 <ul id="financeSubmenu" class="submenu">
                     <li class="submenu-item" data-open="finance" onclick="openFinance('financePaymentsPane', this)">
                         <span class="icon-circle"></span> Payments
-                    </li>
-                    <li class="submenu-item" data-open="finance-details" onclick="openFinance('financePaymentDetailsPane', this)">
-                        <span class="icon-circle"></span> Fee Payment Details
                     </li>
                     <li class="submenu-item" data-open="finance-setup" onclick="openFinance('financeFeeSetupPane', this)">
                         <span class="icon-circle"></span> Fee Setup
@@ -916,12 +913,6 @@
                     <div id="financeApp"></div>
                  </div>
 
-                <!-- Fee Payment Details: the form comes from SETTINGS_FORMS.paymentDetails -->
-                <div id="financePaymentDetailsPane" class="form-section" style="display: none;">
-                    <div class="section-title">FEE PAYMENT DETAILS</div>
-                    <div id="paymentDetailsSection"></div>
-                </div>
-
                 <!-- Fee Setup: drawn by fee-setup.js (fee types, vote heads, discounts, payment methods, bank accounts, lists) -->
                 <div id="financeFeeSetupPane" class="form-section" style="display: none;">
                     <div id="feeSetupApp"></div>
@@ -1184,14 +1175,11 @@
             }
         }
 
-        // Manage Finance has two sidebar links: Payments and Fee Payment Details
+        // Manage Finance has two sidebar links: Payments and Fee Setup (Fee Payment Details was removed 2026-12-01: its M-Pesa and bank fields are in Fee Setup > Bank Accounts)
         function openFinance(paneId, element) {
             switchTab('financeTab', element);
-            ['financePaymentsPane', 'financePaymentDetailsPane', 'financeFeeSetupPane'].forEach(pane =>
+            ['financePaymentsPane', 'financeFeeSetupPane'].forEach(pane =>
                 document.getElementById(pane).style.display = pane === paneId ? 'block' : 'none');
-            if (paneId === 'financePaymentDetailsPane') {
-                renderSettingsForm('paymentDetails', document.getElementById('paymentDetailsSection'));
-            }
             if (paneId === 'financeFeeSetupPane' && typeof feeSetupOpen === 'function') feeSetupOpen();
             if (paneId === 'financePaymentsPane' && typeof financeOpen === 'function')
             financeOpen();

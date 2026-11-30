@@ -15,6 +15,7 @@ import { mirrorChanged } from '../sync/mirror.mjs';
 import { globalControls } from '../global-settings/global-settings.mjs';
 import { pool } from '../core/connection.mjs';
 import { T } from '../core/database.mjs';
+import { structureForStudents } from '../finance/fee-reports.mjs';
 import { randomBytes } from 'node:crypto';
 
 /* ---------- Fee needed before Course Registration (Global Settings COURSE_REGISTRATION_FEE_PERCENT; owner, 2026-11-27) ----------
@@ -29,8 +30,9 @@ async function feePosition(student, term) {
     const { rows: [f] } = await pool.query(`SELECT
             (SELECT coalesce(sum(amount), 0) FROM ${T('charges')} WHERE student_id = $1 AND NOT voided)::float8 AS charged,
             (SELECT coalesce(sum(amount), 0) FROM ${T('charges')} WHERE student_id = $1 AND NOT voided AND $2 <> '' AND upper(term) = upper($2))::float8 AS term_charged,
-            (SELECT coalesce(sum(amount), 0) FROM ${T('payments')} WHERE student_id = $1 AND NOT voided)::float8 AS paid,
-            (SELECT coalesce(sum(amount), 0) FROM ${T('fee_structure')} WHERE $2 <> '' AND course = $3 AND upper(term) = upper($2))::float8 AS term_fees`,
+            (SELECT coalesce(sum(amount), 0) FROM ${T('payments')} WHERE student_id = $1 AND NOT voided
+                AND coalesce(receipting_model, 'ACCRUAL') <> 'CASH')::float8 AS paid,   -- Cash Basis receipts are not fees paid
+            (SELECT coalesce(sum(amount), 0) FROM (${structureForStudents('$2', `s.id = $1 AND $2 <> '' AND $3::text IS NOT NULL`)}) x)::float8 AS term_fees`,
         [student.id, term || '', student.admissionCourse || '']);
     const fees = round2(f.charged + (term && !f.term_charged ? f.term_fees : 0));
     const paid = round2(f.paid);
