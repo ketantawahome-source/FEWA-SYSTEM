@@ -18,7 +18,8 @@
     <script src="backup.js?v=20261104f"></script>
     <script src="email-config.js"></script>
     <script src="backup-page.js?v=20261127a"></script>
-    <script src="finance.js?v=20261201i"></script>
+    <script src="finance.js?v=20261201k"></script>
+    <script src="finance-reports.js?v=20261201b"></script>
     <script src="fee-setup.js?v=20261201b"></script>
     <script src="icons.js"></script>
     <script src="notify.js"></script>
@@ -2928,11 +2929,8 @@
                 ['ATTENDANCE_REGISTER', 'Student Attendance Register'],
                 ['ENROLLMENT_SUMMARY', 'Course Enrollment Summary']
             ],
-            FINANCIAL_REPORTS: [
-                ['FEE_COLLECTION', 'Fee Collection Summary'],
-                ['FEE_BALANCES', 'Student Fee Balances'],
-                ['PAYMENT_RECEIPTS', 'Payment Receipts Register']
-            ],
+            // Reports > Finance Reports: the reports of finance-reports.js (FINANCE_REPORT_TILES)
+            FINANCIAL_REPORTS: (window.FINANCE_REPORT_TILES || []).map(([key, title]) => [key, title]),
             ACADEMIC_REPORTS: [
                 ['PERFORMANCE_SUMMARY', 'Performance Summary'],
                 ['CLASS_LIST', 'Class List'],
@@ -3028,9 +3026,7 @@
             STUDENT_DIRECTORY: ['people', '#d35400'],
             ATTENDANCE_REGISTER: ['calendar', '#16a085'],
             ENROLLMENT_SUMMARY: ['list', '#c0392b'],
-            FEE_COLLECTION: ['money', '#27ae60'],
-            FEE_BALANCES: ['balance', '#b9770e'],
-            PAYMENT_RECEIPTS: ['receipt', '#2e86de'],
+            ...Object.fromEntries((window.FINANCE_REPORT_TILES || []).map(([key, , icon, colour]) => [key, [icon, colour]])),
             PERFORMANCE_SUMMARY: ['chart', '#7b3fbf'],
             CLASS_LIST: ['check', '#16a085'],
             EXAM_RESULTS: ['exam', '#c0392b'],
@@ -3907,6 +3903,9 @@
                 }
             }
         };
+
+        // Reports > Finance Reports (finance-reports.js) work like the student reports: same filters, page, PDF and Excel
+        Object.assign(STUDENT_LIST_REPORTS, window.FINANCE_LIST_REPORTS || {});
 
         async function generateStudentListReport(key) {
             const report = STUDENT_LIST_REPORTS[key];
@@ -4931,16 +4930,18 @@
             document.getElementById('reportOutput').innerHTML = '';
         }
 
-        // Every table in the report shown, one under the other, in one spreadsheet
-        function downloadReportTables() {
+        // Every table in the report shown, one under the other, in one Excel workbook (.xlsx), formatted: the title in bold, the
+        // filters under it, each table's name in bold and its heading row dark, the columns as wide as their contents
+        async function downloadReportTables() {
             const output = document.getElementById('reportOutput');
             const title = document.getElementById('reportHeaderTitle').innerText || 'Report';
-            const rows = [];
+            const rows = [], BOLD = 5, HEAD = 9;
+            rows.push([{ v: title, s: BOLD }]);
             output.querySelectorAll('.report-meta').forEach(m => rows.push([m.innerText.trim()]));
             output.querySelectorAll('table').forEach(table => {
                 const heading = table.closest('.table-wrap')?.previousElementSibling;
                 rows.push([]);
-                if (heading && heading.classList.contains('report-subtitle')) rows.push([heading.innerText.trim()]);
+                if (heading && heading.classList.contains('report-subtitle')) rows.push([{ v: heading.innerText.trim(), s: BOLD }]);
                 const spans = [];
                 table.querySelectorAll('tr').forEach((tr, r) => {
                     const line = [];
@@ -4956,15 +4957,25 @@
                         }
                         fillSpans();
                     }
-                    rows.push(line.map(v => v ?? ''));
+                    const isHead = [...tr.cells].length && [...tr.cells].every(c => c.tagName === 'TH');
+                    rows.push(line.map(v => isHead ? { v: v ?? '', s: HEAD } : (v ?? '')));
                 });
             });
             if (!output.querySelector('table')) {
                 // Reports without tables (e.g. a student's details): their text, line by line
                 output.innerText.split('\n').map(l => l.trim()).filter(Boolean).forEach(l => rows.push([l]));
             }
-            downloadCsv(`${title} - ${isoDate(new Date())}`, [title], rows);
-            showToast(`${title} downloaded for Excel.`);
+            const text = c => String(c && typeof c === 'object' ? c.v : c ?? '');
+            const cols = Math.max(1, ...rows.map(r => r.length));
+            const widths = Array.from({ length: cols }, (_, i) => Math.min(60, Math.max(10, ...rows.filter(r => r.length > 1).map(r => text(r[i]).length + 2))));
+            try {
+                await FewaExcel.writeWorkbook(`${title} - ${isoDate(new Date())}.xlsx`.replace(/[\/:*?"<>|]/g, '-'), [{ name: title.slice(0, 31), widths, rows }]);
+                showToast(`${title} downloaded as Excel.`);
+            } catch (err) {
+                // (if the Excel maker cannot load, the plain CSV as before)
+                downloadCsv(`${title} - ${isoDate(new Date())}`, [title], rows.map(r => r.map(text)));
+                showToast(`${title} downloaded for Excel (CSV).`);
+            }
         }
 
         async function exportReport() {

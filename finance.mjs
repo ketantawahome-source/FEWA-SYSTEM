@@ -58,7 +58,8 @@ async function paymentMethods(db) {
     });
 }
 const MAX_AMOUNT = 10000000;
-const READ = ['finance.view', 'finance.add', 'finance.edit'];
+// (View Finance Reports may read too: Reports > Finance Reports are made from these figures)
+const READ = ['finance.view', 'finance.add', 'finance.edit', 'reports.finance'];
 
 const problem = (message, status = 400) => Object.assign(new Error(message), { status });
 const forbidden = () => problem('You are not allowed to do this. Please log in again.', 403);
@@ -410,7 +411,7 @@ async function voidRow(session, table, id, reason) {
 async function postNote(session, body) {
     const db = getPool();
     const type = String(body.type || '').toLowerCase().startsWith('c') ? 'credit' : 'debit';
-    await need(session, type === 'credit' ? 'finance.edit' : 'finance.add');
+    await need(session, 'finance.notes');
     let student;
     if (body.studentId) student = await studentOf(db, body.studentId);
     else {
@@ -644,8 +645,13 @@ async function saveFeeGrid(session, body) {
     const course = text(body.course, 'The course', { required: true, max: 200 });
     const terms = yearTerms(body.year, body.short === true);
     const scope = scopeOf(body);
-    const targets = [course, ...(Array.isArray(body.replicateFor) ? body.replicateFor : []).map(c => String(c || '').trim()).filter(Boolean)]
-        .filter((c, i, all) => all.findIndex(x => x.toLowerCase() === c.toLowerCase()) === i).slice(0, 50);
+    /* The class saved, and each "Replicate for" choice ("course|year", "course|1|S" for a short course; an older plain course name
+       = the same year): its periods take the amounts of Period 1, 2, 3 in the same order */
+    const targets = [{ course, terms }, ...(Array.isArray(body.replicateFor) ? body.replicateFor : []).map(v => {
+        const [c, y, short] = String(v || '').split('|').map(x => x.trim());
+        return c ? { course: c, terms: y ? yearTerms(y, short === 'S') : terms } : null;
+    }).filter(Boolean)]
+        .filter((t, i, all) => all.findIndex(x => x.course.toLowerCase() === t.course.toLowerCase() && x.terms[0] === t.terms[0]) === i).slice(0, 60);
     const rows = Array.isArray(body.rows) ? body.rows.slice(0, 300) : [];
     const types = await feeTypeNames(db, '');
     const mayClass = await staffCan(session, 'finance.setup');
@@ -658,11 +664,13 @@ async function saveFeeGrid(session, body) {
             const fee = types.find(t => t.name.trim().toLowerCase() === wanted.toLowerCase());
             for (const target of targets) {
                 // only the periods sent are touched (an upload row names one period; the grid sends all of its periods)
-                for (const term of terms.filter(t => r.amounts && Object.prototype.hasOwnProperty.call(r.amounts, t))) {
-                    const raw = r.amounts[term];
+                for (const source of terms.filter(t => r.amounts && Object.prototype.hasOwnProperty.call(r.amounts, t))) {
+                    const raw = r.amounts[source];
+                    const term = target.terms[terms.indexOf(source)];   // the same period of the target's year
+                    if (!term) continue;
                     if (raw === '' || raw == null) {
                         removed += (await client.query(`DELETE FROM ${T('fee_structure')} WHERE lower(course) = lower($1) AND lower(term) = lower($6) AND lower(item) = lower($7) AND ${SCOPE_SQL}`,
-                            [target, scope.batch, scope.studentType, scope.cohort, scope.cohortFilter, term, wanted])).rowCount;
+                            [target.course, scope.batch, scope.studentType, scope.cohort, scope.cohortFilter, term, wanted])).rowCount;
                         continue;
                     }
                     if (!fee) throw problem(`"${wanted}" is not an active Fee Type (Fee Setup > Fee Types).`);
@@ -672,7 +680,7 @@ async function saveFeeGrid(session, body) {
                         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
                         ON CONFLICT (lower(course), lower(term), lower(item), lower(batch), lower(student_type), lower(cohort), lower(cohort_filter)) DO UPDATE SET amount = EXCLUDED.amount
                         WHERE ${T('fee_structure')}.amount IS DISTINCT FROM EXCLUDED.amount
-                        RETURNING (xmax = 0) AS inserted`, [newId('fee'), target, term, fee.name.trim(), amount, session.account.username,
+                        RETURNING (xmax = 0) AS inserted`, [newId('fee'), target.course, term, fee.name.trim(), amount, session.account.username,
                             scope.batch, scope.studentType, scope.cohort, scope.cohortFilter]);
                     if (res) { if (res.inserted) added++; else changedCount++; }
                 }
@@ -691,7 +699,7 @@ async function saveFeeGrid(session, body) {
     } finally {
         client.release();
     }
-    return { added, changed: changedCount, removed, classes, courses: targets };
+    return { added, changed: changedCount, removed, classes, courses: targets.map(t => `${t.course} (${t.terms.join(', ')})`) };
 }
 
 /* Upload fee structures from Excel: one fee per row { line, course, fee, period, amount }; the amounts replace the class's
@@ -837,6 +845,49 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'explain' && b) return send(res, 200, await explainBalance(db, b));
         if (a === 'invoice') return send(res, 200, await invoiceByNo(db, query.get('no')));
         if (a === 'report-choices') return send(res, 200, await reportChoices(db));
+        /* Reports > Finance Reports (finance-reports.js) */
+        // Debtor Listing As At: each student's charged, paid and balance counting only what happened up to that date
+        if (a === 'debtors') {
+            const asAt = isDate(String(query.get('asAt'))) ? query.get('asAt') : today();
+            const { rows } = await db.query(`SELECT s.id, s.adm_no AS "admNo", concat_ws(' ', s.first_name, s.middle_name, s.last_name) AS name,
+                    s.admission_course AS course, coalesce(s."group", '') AS batch, s.active_student AS "activeStudent",
+                    coalesce(c.charged, 0)::float8 AS charged, coalesce(p.paid, 0)::float8 AS paid
+                FROM ${T('students')} s
+                LEFT JOIN (SELECT student_id, sum(amount) AS charged FROM ${T('charges')} WHERE NOT voided AND (created_at AT TIME ZONE 'Africa/Nairobi')::date <= $1
+                    GROUP BY student_id) c ON c.student_id = s.id
+                LEFT JOIN (SELECT student_id, sum(amount) AS paid FROM ${T('payments')} WHERE NOT voided AND paid_on <= $1
+                    AND coalesce(receipting_model, 'ACCRUAL') <> 'CASH' GROUP BY student_id) p ON p.student_id = s.id
+                WHERE c.student_id IS NOT NULL OR p.student_id IS NOT NULL ORDER BY (coalesce(c.charged, 0) - coalesce(p.paid, 0)) DESC LIMIT 5000`, [asAt]);
+            return send(res, 200, { asAt, rows: rows.map(r => ({ ...r, charged: round2(r.charged), paid: round2(r.paid), balance: round2(r.charged - r.paid) })) });
+        }
+        // Discounts Posted: waivers, bursaries, discounts and credit notes (charges below zero) posted between two dates
+        if (a === 'credits') {
+            const from = isDate(String(query.get('from'))) ? query.get('from') : '1900-01-01', to = isDate(String(query.get('to'))) ? query.get('to') : today();
+            const { rows } = await db.query(`SELECT c.id, c.adm_no AS "admNo", concat_ws(' ', s.first_name, s.middle_name, s.last_name) AS name, s.admission_course AS course,
+                    c.term, c.description, (-c.amount)::float8 AS amount, c.source, coalesce(c.reason, '') AS reason, c.created_by AS "createdBy",
+                    to_char(c.created_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD') AS date
+                FROM ${T('charges')} c LEFT JOIN ${T('students')} s ON s.id = c.student_id
+                WHERE c.amount < 0 AND NOT c.voided AND (c.created_at AT TIME ZONE 'Africa/Nairobi')::date BETWEEN $1 AND $2 ORDER BY c.created_at`, [from, to]);
+            return send(res, 200, rows);
+        }
+        // Edited Transactions: reversed receipts and charges, and receipts shared by hand, between two dates
+        if (a === 'edited') {
+            const from = isDate(String(query.get('from'))) ? query.get('from') : '1900-01-01', to = isDate(String(query.get('to'))) ? query.get('to') : today();
+            const day = col => `(${col} AT TIME ZONE 'Africa/Nairobi')::date BETWEEN $1 AND $2`;
+            const [rev, chg, alloc] = await Promise.all([
+                db.query(`SELECT 'Receipt reversed' AS what, receipt_no AS ref, adm_no AS "admNo", student_name AS name, amount::float8 AS amount,
+                        void_reason AS reason, voided_by AS "by", to_char(voided_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD HH24:MI') AS "when"
+                    FROM ${T('payments')} WHERE voided AND ${day('voided_at')}`, [from, to]),
+                db.query(`SELECT CASE WHEN c.amount < 0 THEN 'Credit reversed' ELSE 'Charge reversed' END AS what, c.description || coalesce(' (' || c.term || ')', '') AS ref,
+                        c.adm_no AS "admNo", concat_ws(' ', s.first_name, s.middle_name, s.last_name) AS name, abs(c.amount)::float8 AS amount,
+                        c.void_reason AS reason, c.voided_by AS "by", to_char(c.voided_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD HH24:MI') AS "when"
+                    FROM ${T('charges')} c LEFT JOIN ${T('students')} s ON s.id = c.student_id WHERE c.voided AND ${day('c.voided_at')}`, [from, to]),
+                db.query(`SELECT CASE WHEN allocation IS NULL THEN 'Allocation back to automatic' ELSE 'Receipt allocated by hand' END AS what, receipt_no AS ref,
+                        adm_no AS "admNo", student_name AS name, amount::float8 AS amount, '' AS reason, allocated_by AS "by",
+                        to_char(allocated_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD HH24:MI') AS "when"
+                    FROM ${T('payments')} WHERE allocated_at IS NOT NULL AND ${day('allocated_at')}`, [from, to])]);
+            return send(res, 200, [...rev.rows, ...chg.rows, ...alloc.rows].sort((x, y) => String(x.when).localeCompare(String(y.when))));
+        }
         // Invoice > Debit and credit notes: the vote heads of each fee type (the Sub fee type box)
         if (a === 'vote-heads') {
             const { rows } = await db.query(`SELECT trim(name) AS name, trim(coalesce(fee_type, '')) AS "feeType" FROM ${T('vote_heads')}
@@ -892,7 +943,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         return send(res, 200, result);
     }
     if (method === 'POST' && a === 'journals-upload') {
-        await need(session, 'finance.add');
+        await need(session, 'finance.notes');
         const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
         const rows = Array.isArray(input.rows) ? input.rows.slice(0, 2000) : [];
         if (!rows.length) throw problem('The file has no rows.');
@@ -917,25 +968,25 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         return send(res, 200, result);
     }
     if (method === 'PUT' && a === 'fee-grid') {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.structure');
         const result = await saveFeeGrid(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
         changed(['fee_structure', 'fee_types']);
         return send(res, 200, result);
     }
     if (method === 'POST' && a === 'fee-structure-upload') {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.structure');
         const result = await uploadFeeStructure(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
         if (result.saved) changed(['fee_structure']);
         return send(res, 200, result);
     }
     if (method === 'PUT' && a === 'allocation' && b) {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.allocate');
         const result = await saveAllocation(db, session, b, await body());
         changed(['payments']);
         return send(res, 200, result);
     }
     if (method === 'POST' && a === 'reprocess' && b) {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.allocate');
         const result = await reprocessReceipts(db, session, b);
         if (result.fixed) changed(['payments']);
         return send(res, 200, result);
@@ -948,7 +999,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             (org && org.data && org.data.collegeName) || 'FEWA Beauty & Fashion College'));
     }
     if (method === 'POST' && a === 'reminders' && b === 'send') {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.remind');
         const input = await readBody(req).then(v => (v && typeof v === 'object' ? v : {}));
         return send(res, 200, await sendReminders(db, input.items));
     }
@@ -977,14 +1028,15 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         return send(res, 200, { ok: true });
     }
     if (method === 'POST' && a === 'post-fees') {
-        await need(session, 'finance.add');
+        // a preview only counts: anyone who may open Manage Finance; posting needs Bill Students
         const input = await body();
+        await need(session, ...(input.preview ? READ : ['finance.bill']));
         const result = await postFees(session, input);
         if (!input.preview) changed(['charges']);
         return send(res, 200, result);
     }
     if (a === 'fee-structure' || a === 'fee-structure-copy') {
-        await need(session, 'finance.edit');
+        await need(session, 'finance.structure');
         if (method === 'POST' && a === 'fee-structure') await addFeeItem(session, await body());
         else if (method === 'POST' && a === 'fee-structure-copy') {
             const result = await copyTerm(session, await body());

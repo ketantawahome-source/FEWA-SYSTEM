@@ -6865,3 +6865,17 @@ tr.stamp-old td { color: #9a8fae; }
 .fin-rc-form input[readonly], .fin-rc-form input:disabled, .fin-rc-form select:disabled, .fin-send-msg input:disabled, .fin-send-msg textarea:disabled {
     background: #ececec !important; color: #555 !important; border-color: #d6d6d6 !important; cursor: not-allowed; }
 .fin-send-msg textarea { background: #f7f7f7; min-height: 110px; }
+/* Structure: rows as the owner's example (no hint lines between them), Replicate for drop-down with tick boxes */
+.fin-tight .fin-rc-row { padding: 5px 0; align-items: center; }
+.fin-tight .fin-rc-row > label { padding-top: 0; }
+.fin-links { font-size: .88rem; margin: 6px 0 10px; } .fin-links .fin-link { display: inline; margin-left: 4px; }
+.fin-cal { text-decoration: none; padding: 6px 10px; }
+.fin-dd { position: relative; }
+.fin-dd summary { list-style: none; cursor: pointer; border: 1px solid #cbbbe0; border-radius: 6px; padding: 7px 34px 7px 10px; background: #fff; min-height: 36px; box-sizing: border-box; position: relative; }
+.fin-dd summary::-webkit-details-marker { display: none; }
+.fin-dd summary::after { content: '\25BE'; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--fewa-muted); }
+.fin-dd-list { position: absolute; z-index: 30; left: 0; right: 0; top: calc(100% + 2px); background: #fff; border: 1px solid #cbbbe0; border-radius: 6px;
+    box-shadow: 0 8px 20px rgba(36, 16, 58, .15); max-height: 260px; overflow: auto; padding: 6px 0; }
+.fin-dd-list label { display: flex !important; gap: 8px; align-items: center; padding: 7px 12px; font-weight: 400 !important; font-size: .85rem; cursor: pointer; }
+.fin-dd-list label:hover { background: var(--fewa-gold-tint); }
+.fin-dd-list input { width: auto !important; min-height: 0 !important; }

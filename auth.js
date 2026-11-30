@@ -114,7 +114,7 @@ const ROLE_OPERATIONS = [
     // Settings > Organisation Setup > School Settings: the Global Settings the owner ticked "School may change it" for
     ['settings.school', 'Manage School Settings', 'Ability to change the Global Settings the owner has ticked "School may change it" for (Settings > Organisation Setup > School Setup, Rules set by the owner). It gives nothing while the owner has ticked none.', 'settings.edit'],
     ['finance.setup', 'Edit Fee Setup', 'Ability to change Manage Finance > Fee Setup: fee types, vote heads, discounts and surcharges, payment methods, bank accounts and lists.', 'finance.edit'],
-    ['finance.edit', 'Edit Fee Payment Details', 'Ability to change the fee structure, give waivers and bursaries, and change the M-Pesa and bank details fees are paid to.'],
+    ['finance.edit', 'Edit Fees', 'Ability to give waivers and bursaries (discounts) and to change fees already charged.'],
     ['settings.edit', 'Edit Settings', 'Ability to change setup items and the School Setup details.'],
     ['students.edit', 'Edit Students', 'Ability to change student details, status, contacts and deferrals.'],
     ['finance.add', 'Record Fee Payments', 'Ability to post student fee payments, up to the Auth Limit amount.'],
@@ -128,6 +128,12 @@ const ROLE_OPERATIONS = [
     ['reports.standard', 'View Standard Reports', 'Ability to open the Standard Reports: student details, new admissions, directory, attendance register, course enrollment.', 'reports.view'],
     ['reports.performance', 'View Performance Reports', 'Ability to open the Performance Reports: performance summary, class list, exam results.', 'reports.view'],
     ['reports.students', 'View Student Reports', 'Ability to open the Student Reports: roster, demographics, active/inactive, deferrals, applications, contacts, documents and photos.', 'reports.view'],
+    // Manage Finance > Payments tabs (owner, 2026-12-01)
+    ['finance.allocate', 'Allocate Receipts', 'Ability to share a receipt between the fees of a student (Payments > Allocate) and to reprocess the receipts of a student.', 'finance.edit'],
+    ['finance.structure', 'Edit Fee Structure', 'Ability to change the fee structure (Payments > Structure: amounts per course, year, batch or academic year, group and cohort; Excel upload).', 'finance.edit'],
+    ['finance.bill', 'Bill Students', 'Ability to post the fee structure to students (Payments > Invoice > Bill students, Post Fees).', 'finance.add'],
+    ['finance.notes', 'Post Debit and Credit Notes', 'Ability to post debit and credit notes and to import journals (Payments > Invoice).', 'finance.edit'],
+    ['finance.remind', 'Send Fee Reminders', 'Ability to send fee reminder emails (Payments > Send). Preparing the list only needs Access Manage Finance.', 'finance.edit'],
     ['reports.finance', 'View Finance Reports', 'Ability to open the Finance Reports: fee collection, fee balances, payment receipts.', 'reports.view'],
     ['students.applications', 'Process Online Applications', 'Ability to verify, reject and admit online applications.', 'students.edit'],
     ['students.status', 'Activate / Deactivate Students', 'Ability to mark students inactive (archive) and reactivate them.', 'students.edit'],

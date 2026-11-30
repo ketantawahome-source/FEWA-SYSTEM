@@ -29,6 +29,9 @@
     const mayAdd = () => can('finance', 'add');
     const mayEdit = () => can('finance', 'edit');
     const mayVoid = () => can('finance', 'void');
+    // the Payments tabs' own rights (auth.js ROLE_OPERATIONS; roles set up before have them through Edit Fees / Record Fee Payments)
+    const mayAllocate = () => can('finance', 'allocate'), mayStructure = () => can('finance', 'structure'), mayBill = () => can('finance', 'bill'),
+        mayNotes = () => can('finance', 'notes'), mayRemind = () => can('finance', 'remind');
 
     /* ---------- Settings lists (semesters, courses, the college's details), read once per opening ----------
        The semesters (SEMESTER 1, 2...) are those of Academic Management > Semester Schedule (Academic Terms is no
@@ -54,6 +57,8 @@
         };
         const periods = Array.isArray(schedules) ? schedules : [];
         const most = Math.max(1, ...courseItems.map(semestersOf), ...periods.map(p => Number(p.periodNumber) || 0));
+        // how many years each course has (3 semesters a year), for Structure > Replicate for
+        state.courseYears = new Map(courseItems.map(c => [c.labelSuffix ? `${c.name} (${c.labelSuffix})` : c.name, Math.max(1, Math.ceil(semestersOf(c) / 3))]));
         state.terms = Array.from({ length: most }, (_, i) => `SEMESTER ${i + 1}`);
         // Payment Methods of Fee Setup
         const methods = await api('GET', '/finance/payment-methods').catch(() => null);
@@ -491,8 +496,8 @@
                     <button type="submit" class="btn-secondary">List fees</button></div>`, 'For another student, use their own receipt number.', 'finAllocNo')}
                 ${frow('Student', `<input readonly value="${esc(a ? `${a.student.name} (${a.student.admNo})` : '')}">`)}
                 ${frow('Receipt amount', `<input readonly value="${esc(a ? kes(a.receipt.amount) + ' · ' + date(a.receipt.paidOn) : '')}">`)}
-                ${frow('Batch', `<select id="finAllocBatch" ${a ? '' : 'disabled'}>${a ? (a.batches.length ? a.batches : ['']).map(b => `<option>${esc(b || '- none -')}</option>`).join('') : ''}</select>`, 'The batches the student has fees in.')}
-                ${frow('Period', `<select id="finAllocPeriod" data-act="alloc-period" ${a ? '' : 'disabled'}>${a ? `<option value="">All periods</option>` + a.periods.map(p => `<option${p === state.allocPeriod ? ' selected' : ''}>${esc(p)}</option>`).join('') : ''}</select>`)}
+                ${frow(a ? batchLabel(a.student.course) : 'Batch', `<select id="finAllocBatch" ${a ? '' : 'disabled'}>${a ? (a.batches.length ? a.batches : ['']).map(b => `<option>${esc(b || '- none -')}</option>`).join('') : ''}</select>`, a && isShort(a.student.course) ? 'A short course has no batch: this is the academic year of the student.' : 'The batches the student has fees in.')}
+                ${frow('Period', `<select id="finAllocPeriod" data-act="alloc-period" ${a ? '' : 'disabled'}>${a ? `<option value="">All periods</option>` + a.periods.map(p => `<option value="${esc(p)}"${p === state.allocPeriod ? ' selected' : ''}>${esc(isShort(a.student.course) && p === 'SEMESTER 1' ? state.shortCourses.get(a.student.course) + ' - whole course' : p)}</option>`).join('') : ''}</select>`)}
             </form>
             <div id="finAllocBody">${a ? allocTable() : '<p class="fin-note"><i>Type a receipt number and press List fees.</i></p>'}</div>`
         };
@@ -505,10 +510,10 @@
         return `<p class="fin-note">${a.receipt.manual ? `<b>Shared by hand</b>${a.receipt.allocatedBy ? ' by ' + esc(a.receipt.allocatedBy) : ''}.` : '<b>Automatic</b> (oldest fees first) at the moment.'}</p>
             <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Fee</th><th>Period</th><th class="fin-num">Amount</th><th class="fin-num">Paid by other receipts</th><th class="fin-num">This receipt</th></tr></thead><tbody>
             ${fees.map(f => `<tr><td>${esc(f.description)}</td><td>${esc(f.term)}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-num">${kes(f.byOthers)}</td>
-                <td class="fin-num"><input type="number" class="fin-alloc-in" data-charge="${esc(f.id)}" min="0" max="${f.most}" step="0.01" value="${f.here || ''}" placeholder="0"${mayEdit() ? '' : ' disabled'}></td></tr>`).join('')}
+                <td class="fin-num"><input type="number" class="fin-alloc-in" data-charge="${esc(f.id)}" min="0" max="${f.most}" step="0.01" value="${f.here || ''}" placeholder="0"${mayAllocate() ? '' : ' disabled'}></td></tr>`).join('')}
             </tbody></table></div>
             <div class="fin-totals" id="finAllocTotal"></div>
-            ${mayEdit() ? `<div class="fin-actions"><button type="button" class="btn-secondary" data-act="alloc-fill">Fill oldest first</button>
+            ${mayAllocate() ? `<div class="fin-actions"><button type="button" class="btn-secondary" data-act="alloc-fill">Fill oldest first</button>
                 <button type="button" class="btn-submit fin-save" data-act="alloc-save">Save allocation</button>
                 ${a.receipt.manual ? '<button type="button" class="btn-secondary" data-act="alloc-auto">Back to automatic</button>' : ''}</div>`
                 : '<p class="fin-note">You can look but not change it (your role needs Edit Fee Payments).</p>'}`;
@@ -555,7 +560,7 @@
                   ${frow('Date to', '<input type="date" name="to">', 'Optional: the statement covers only these dates.')}
                   ${frow('', `<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="rep-statement">Fee Statement</button>
                       <button type="button" class="btn-secondary" data-act="rep-explain">Explain this balance</button>
-                      ${mayEdit() ? '<button type="button" class="btn-secondary" data-act="rep-reprocess">Reprocess Receipts</button>' : ''}</div>`)}
+                      ${mayAllocate() ? '<button type="button" class="btn-secondary" data-act="rep-reprocess">Reprocess Receipts</button>' : ''}</div>`)}
                 </form>
                 <form data-form="rep-doc" data-no-save-question class="fin-rc-form" autocomplete="off">
                   <div class="fin-rep-head">Find a document</div>
@@ -567,10 +572,10 @@
                 <form id="finRepFilters" data-form="rep-year" data-no-save-question class="fin-rc-form" autocomplete="off">
                   <div class="fin-rep-head">Year and course reports</div>
                   <small class="fin-note">Tick a filter to use it. Batch and period always apply (empty = all); the line under the buttons says which filters each report uses.</small>
-                  ${tickRow('course', 'Course', `<select name="course">${opt(state.courses)}</select>`)}
+                  ${tickRow('course', 'Course', `<select name="course" data-act="rep-course">${opt(state.courses)}</select>`)}
                   ${tickRow('year', 'Year', `<select name="year">${opt(c.years.map(y => [y, 'YEAR ' + y]))}</select>`)}
                   ${tickRow('intake', 'Intake', `<select name="intake">${opt(state.scopeLists.intakes)}</select>`)}
-                  ${tickRow('batch', 'Batch', `<select name="batch">${opt(state.scopeLists.batches, '-- all batches --')}</select>`, true)}
+                  ${tickRow('batch', 'Batch', `<select name="batch">${batchChoices('', '')}</select>`, true)}
                   ${tickRow('period', 'Period', `<select name="period">${opt(state.terms, '-- all periods --')}</select>`, true)}
                   ${tickRow('feeType', 'Fee type', `<select name="feeType">${opt((state.feeTypes || []).map(f => f.name))}</select>`)}
                   ${frow('Students', `<select name="students"><option value="active">Active students</option><option value="all">-- all students --</option><option value="inactive">Inactive students</option></select>`)}
@@ -615,7 +620,7 @@
     }
 
     const REPORTS = {
-        'year-balances': { title: 'Year Balances', head: ['AdmNo', 'Student', 'Course', 'Batch', 'Charged', 'Paid', 'Balance', '% paid'],
+        'year-balances': { title: 'Year Balances', head: ['AdmNo', 'Student', 'Course', 'Batch / Academic Year', 'Charged', 'Paid', 'Balance', '% paid'],
             row: r => [r.admNo, r.name, r.course, r.batch, r.charged, r.paid, r.balance, r.percentPaid + '%'], money: [4, 5, 6], total: [4, 5, 6] },
         'year-invoices': { title: 'Year Invoices', head: ['Invoice no.', 'Date', 'AdmNo', 'Student', 'Period', 'Total', 'Paid', 'Balance'],
             row: r => [r.invoiceNo, date(r.date), r.admNo, r.name, r.term, r.total, r.paid, r.balance], money: [5, 6, 7], total: [5, 6, 7] },
@@ -819,7 +824,7 @@
                 ${list.map((r, i) => `<tr><td><input type="checkbox" class="fin-send-tick" data-i="${i}"${reach(r) ? ' checked' : ' disabled'}></td><td>${esc(r.name)}<br><small>${esc(r.admNo)}</small></td>
                     <td>${esc(reach(r) || 'none on the record')}</td><td class="fin-num">${kes(r.balance)}</td><td class="fin-num">${r.percentPaid}%</td><td><small>${r.subject ? '<b>' + esc(r.subject) + '</b><br>' : ''}${esc(r.text)}</small></td></tr>`).join('')}
                 </tbody></table></div>
-                ${data.channel === 'email' && mayEdit() ? '<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="send-now">Send the ticked emails</button></div><div id="finSendResult"></div>' : ''}`
+                ${data.channel === 'email' && mayRemind() ? '<div class="fin-actions"><button type="button" class="btn-submit fin-save" data-act="send-now">Send the ticked emails</button></div><div id="finSendResult"></div>' : ''}`
                 : '<p class="fin-note">No student matches these filters (with a balance in the range).</p>';
             const all = document.getElementById('finSendAll');
             if (all) all.addEventListener('change', () => document.querySelectorAll('.fin-send-tick:not(:disabled)').forEach(t => { t.checked = all.checked; }));
@@ -908,7 +913,10 @@
     async function statement() {
         await loadScopeLists();
         const st = state.statement;
-        const periods = st ? [...new Set([...state.terms, ...st.charges.map(c => c.term).filter(Boolean)])] : state.terms;
+        // a short course has no semesters: one period, the whole course (kept as SEMESTER 1)
+        const shortSt = st && isShort(st.student.course);
+        const periods = shortSt ? ['SEMESTER 1'] : st ? [...new Set([...state.terms, ...st.charges.map(c => c.term).filter(Boolean)])] : state.terms;
+        const periodName = p => shortSt && p === 'SEMESTER 1' ? `${state.shortCourses.get(st.student.course)} - whole course` : p;
         const none = st && !st.charges.some(c => !c.voided && inPeriod(c) && inBatch());
         return {
             html: `<div class="fin-rc-title">Fees charged to a student</div>
@@ -920,10 +928,10 @@
                 <div class="fin-rep-grid">
                     <div>${frow('Student', `<div class="fin-find"><input id="finStFind" type="search" placeholder="name or registration number" value="${esc(st ? studentLabel(st.student) : '')}">
                         <div id="finStFindList" class="fin-found"></div></div>`, '', 'finStFind')}
-                        ${frow('Batch', `<select name="batch"><option value="">All batches</option>${[...new Set([...(st && st.student.batch ? [st.student.batch] : []), ...state.scopeLists.batches])]
+                        ${frow(st ? batchLabel(st.student.course) : 'Batch', `<select name="batch"><option value="">${st && isShort(st.student.course) ? 'All academic years' : 'All batches'}</option>${[...new Set([...(st && st.student.batch ? [st.student.batch] : []), ...(st && isShort(st.student.course) ? state.years : state.scopeLists.batches)])]
                             .map(b => `<option${(state.sfBatch ?? '') === b ? ' selected' : ''}>${esc(b)}</option>`).join('')}</select>`)}
                         ${frow('', '<button type="submit" class="btn-secondary">Search</button>')}</div>
-                    <div>${frow('Period', `<select name="period"><option value="">All periods</option>${periods.map(p => `<option${p === state.sfPeriod ? ' selected' : ''}>${esc(p)}</option>`).join('')}</select>`)}</div>
+                    <div>${frow('Period', `<select name="period"><option value="">All periods</option>${periods.map(p => `<option value="${esc(p)}"${p === state.sfPeriod ? ' selected' : ''}>${esc(periodName(p))}</option>`).join('')}</select>`)}</div>
                 </div>
             </form>
             <div id="finStatement">${st ? statementHtml() : ''}</div>`,
@@ -1013,11 +1021,11 @@
                 : `<div class="fin-filter"><div class="form-group"><label>Semester</label><select id="finTerm" data-act="pick-term">${termOptions(state.term)}</select></div></div>`}
             ${byCourse.size ? [...byCourse].map(([course, list]) => `<div class="report-subtitle">${esc(course)} - ${kes(list.filter(f => !scopeText(f)).reduce((s, f) => s + f.amount, 0))} per student${list.some(f => scopeText(f)) ? " <small>(general amounts; some fees differ for a batch, group or cohort)</small>" : ""}</div>
                 <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Fee item</th><th class="fin-num">Amount</th><th></th></tr></thead><tbody>
-                ${list.map(f => `<tr><td>${esc(f.item)}${scopeText(f) ? ` <small>(${esc(scopeText(f))})</small>` : ''}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-row-actions">${mayEdit() ?
+                ${list.map(f => `<tr><td>${esc(f.item)}${scopeText(f) ? ` <small>(${esc(scopeText(f))})</small>` : ''}</td><td class="fin-num">${kes(f.amount)}</td><td class="fin-row-actions">${mayStructure() ?
                     `<button type="button" class="btn-small" data-act="edit-fee" data-id="${esc(f.id)}" data-item="${esc(f.item)}" data-amount="${f.amount}">Edit</button>
                      <button type="button" class="btn-small btn-delete" data-act="delete-fee" data-id="${esc(f.id)}" data-item="${esc(f.item)}">Remove</button>` : ''}</td></tr>`).join('')}
                 </tbody></table></div>`).join('') : `<p class="fin-note">No fee items for ${esc(state.term || 'this semester')} yet.</p>`}
-            ${mayEdit() && state.term ? `<div class="report-subtitle">Add a Fee Item to ${esc(state.term)}</div>
+            ${mayStructure() && state.term ? `<div class="report-subtitle">Add a Fee Item to ${esc(state.term)}</div>
             <form data-form="fee" class="fin-form"><div class="grid-3">
                 <div class="form-group"><label>Course *</label><select name="course" required>${courseOptions('', '- choose -')}</select></div>
                 <div class="form-group"><label>Fee item *</label>${state.feeTypes.length
@@ -1026,7 +1034,7 @@
                 <div class="form-group"><label>Amount (KES) *</label><input name="amount" type="number" min="0" step="0.01" required></div>
             </div><div class="action-bar"><button type="submit" class="btn-submit">Add Fee Item</button></div></form>
             ${others.length && !shown.length ? `<form data-form="copy" class="fin-form fin-filter"><div class="form-group"><label>Copy all fee items from</label><select name="fromTerm">${others.map(t => `<option>${esc(t)}</option>`).join('')}</select></div><button type="submit" class="btn-secondary">Copy to ${esc(state.term)}</button></form>` : ''}` : ''}
-            ${mayAdd() && state.term && shown.length ? `<div class="report-subtitle">Post ${esc(state.term)} Fees to Students</div>
+            ${mayBill() && state.term && shown.length ? `<div class="report-subtitle">Post ${esc(state.term)} Fees to Students</div>
             <p class="fin-note">Charges each active student the fee items of their course for this term. A fee item is never charged twice to the same student, so pressing this again is safe.</p>
             <form data-form="post" class="fin-form fin-filter"><div class="form-group"><label>Course</label><select name="course">${courseOptions('', 'All courses with fees')}</select></div>
                 <button type="submit" class="btn-secondary">Preview</button></form>
@@ -1035,7 +1043,7 @@
             after() {
                 document.getElementById('finFeeList').addEventListener('toggle', e => { state.feeListOpen = e.target.open; });
                 gridTotals();
-                if (!mayEdit()) return;
+                if (!mayStructure()) return;
                 const file = document.getElementById('finFsFile'), drop = document.getElementById('finFsDrop');
                 file.addEventListener('change', () => { state.fsFile = file.files[0] || null; document.getElementById('finFsName').textContent = state.fsFile ? state.fsFile.name : ''; });
                 drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
@@ -1053,29 +1061,30 @@
         return `<div class="fin-rc-title">Fee structure per course</div>
             <p class="fin-info">Choose the course, year and batch, type the amount of each fee per period, then Save Fee Structure. An empty box means that fee is not charged in that period.
                 Leave Batch, Group and Cohort empty for amounts that apply to everyone; a batch, group or cohort amount takes the place of the general one for those students.</p>
-            <small class="fin-note">Fee types and voteheads are set up under Fee Setup (Manage Finance &gt; Fee Setup).</small>
+            <p class="fin-links">Fee types and voteheads are set up under <button type="button" class="fin-link" data-act="go-fee-setup">Fee Setups</button>.
+                <button type="button" class="fin-link" data-act="tab" data-tab="invoice"><b>Manage Invoices</b></button></p>
             <form id="finGridForm" data-form="grid-save" data-no-save-question class="fin-rc-form" autocomplete="off">
-              <div class="fin-rep-grid">
+              <div class="fin-rep-grid fin-tight">
                 <div>${frow('Course', `<select name="course" data-act="grid-load">${courseOptions(g ? g.course : '', '-- select one --')}</select>`)}
-                    ${frow('Batch', `<select name="batch" data-act="grid-load">${scopeOptions(state.scopeLists.batches, sc.batch, '-- all batches --')}</select>`)}
-                    ${frow('Group', `<select name="studentType" data-act="grid-load">${scopeOptions(state.scopeLists.groups, sc.studentType, '-- all groups --')}</select>`, 'The Student Type.')}
-                    ${frow('Cohort Name', `<select name="cohort" data-act="grid-load">${scopeOptions(state.scopeLists.cohorts, sc.cohort, '-- all cohorts --')}</select>`, 'A student list of Fee Setup &gt; Lists.')}
-                    ${frow('Replicate for', `<select name="replicate" multiple size="3" class="fin-multi">${state.courses.filter(c => !g || c !== g.course).map(c => `<option>${esc(c)}</option>`).join('')}</select>`,
-                        'Optional: hold Ctrl and click to save the same amounts for other courses too.')}</div>
-                <div>${frow('Year', short ? '<input readonly value="Short course: the whole course">' : `<select name="year" data-act="grid-load">${Array.from({ length: years }, (_, i) =>
-                        `<option value="${i + 1}"${g && Number(state.gridYear) === i + 1 ? ' selected' : ''}>YEAR ${i + 1}</option>`).join('')}</select>`)}
-                    ${frow('Period', `<input readonly value="${short ? 'One period (SEMESTER 1, the whole course)' : '-- three periods structure --' + (g ? ' (' + g.terms.join(', ') + ')' : '')}">`)}
-                    ${frow('Cohort Filter', `<select name="cohortFilter" data-act="grid-load">${['ALL STUDENTS', 'NEW STUDENTS', 'CONTINUING STUDENTS'].map(v =>
-                        `<option value="${v === 'ALL STUDENTS' ? '' : v}"${(sc.cohortFilter || '') === (v === 'ALL STUDENTS' ? '' : v) ? ' selected' : ''}>${v}</option>`).join('')}</select>`,
-                        'New students = not yet billed in an earlier period.')}</div>
+                    ${frow(batchLabel(g && g.course), `<select name="batch" data-act="grid-load">${batchChoices(g && g.course, sc.batch, '-- select one --')}</select>`)}
+                    ${frow('Group', `<select name="studentType" data-act="grid-load">${scopeOptions(state.scopeLists.groups, sc.studentType, '-- select one --')}</select>`)}
+                    ${frow('Cohort Name', `<select name="cohort" data-act="grid-load">${scopeOptions(state.scopeLists.cohorts, sc.cohort, '-- all cohorts --')}</select>`)}</div>
+                <div>${frow('Year', short ? '<input readonly value="WHOLE COURSE (short course)">' : `<select name="year" data-act="grid-load">${!g ? '<option value="1">-- select one --</option>'
+                        : Array.from({ length: (state.courseYears && state.courseYears.get(g.course)) || years }, (_, i) =>
+                        `<option value="${i + 1}"${Number(state.gridYear) === i + 1 ? ' selected' : ''}>YEAR ${i + 1} - ${esc(g.course)}</option>`).join('')}</select>`)}
+                    ${frow('Period', `<div class="fin-with-btn"><input readonly value="${short ? 'One period (SEMESTER 1, the whole course)' : '-- three periods structure --' + (g ? ' (' + g.terms.join(', ') + ')' : '')}">
+                        <a class="btn-secondary btn-small fin-cal" href="Academics.html?page=schedule" title="Semester Schedule: the dates of each period">&#128197;</a></div>`)}
+                    ${frow('Replicate for', replicateBox(g))}
+                    ${frow('Cohort Filter', `<select name="cohortFilter" data-act="grid-load" title="New students = not yet billed in an earlier period">${['ALL STUDENTS', 'NEW STUDENTS', 'CONTINUING STUDENTS'].map(v =>
+                        `<option value="${v === 'ALL STUDENTS' ? '' : v}"${(sc.cohortFilter || '') === (v === 'ALL STUDENTS' ? '' : v) ? ' selected' : ''}>${v}</option>`).join('')}</select>`)}</div>
               </div>
               ${g ? `<div class="table-wrap"><table class="data-table fin-table fin-grid"><thead><tr><th>Fee</th>${g.terms.map((t, i) => `<th class="fin-num">Period ${i + 1}<br><small>${esc(t)}</small></th>`).join('')}<th>Income Class</th></tr></thead><tbody>
                 ${g.fees.map((f, r) => `<tr data-fee="${esc(f.name)}"><td>${esc(f.name)}${f.old ? ' <small>(not a Fee Type)</small>' : ''}</td>
-                    ${g.terms.map(t => `<td><input type="number" min="0" step="0.01" data-term="${esc(t)}" value="${g.amounts[f.name] && g.amounts[f.name][t] != null ? g.amounts[f.name][t] : ''}"${mayEdit() ? '' : ' disabled'}></td>`).join('')}
+                    ${g.terms.map(t => `<td><input type="number" min="0" step="0.01" data-term="${esc(t)}" value="${g.amounts[f.name] && g.amounts[f.name][t] != null ? g.amounts[f.name][t] : ''}"${mayStructure() ? '' : ' disabled'}></td>`).join('')}
                     <td><select data-class${can('finance', 'setup') && !f.old ? '' : ' disabled'}>${g.incomeClasses.map(c => `<option${(f.incomeClass || 'DEFAULT').toUpperCase() === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></td></tr>`).join('')
                     || `<tr><td colspan="${g.terms.length + 2}">No Fee Types yet: add them in Fee Setup &gt; Fee Types.</td></tr>`}
                 </tbody><tfoot><tr><th>Total</th>${g.terms.map(t => `<th class="fin-num" data-total="${esc(t)}"></th>`).join('')}<th></th></tr></tfoot></table></div>
-                ${mayEdit() ? `<div class="fin-actions"><button type="submit" class="btn-submit fin-save">Save Fee Structure</button>
+                ${mayStructure() ? `<div class="fin-actions"><button type="submit" class="btn-submit fin-save">Save Fee Structure</button>
                     <button type="button" class="btn-secondary" data-act="grid-view">View Fee Structure</button></div>` : ''}`
                 : '<p class="fin-note"><i>Choose the course to see its fee structure.</i></p>'}
             </form>`;
@@ -1089,13 +1098,57 @@
     // The batches (Settings > Batches, and those students have), groups (Student Types) and cohorts (student lists)
     async function loadScopeLists() {
         if (state.scopeLists && state.scopeLists.loaded) return;
-        const read = key => api('GET', '/stores/settings/' + key).then(r => ((r && r.items) || []).map(i => i.name || i.label || i.title).filter(Boolean)).catch(() => []);
-        const [batches, groups, intakes, choices] = await Promise.all([read('batches'), read('studentTypes'), read('enrollmentTypes'),
+        const items = key => api('GET', '/stores/settings/' + key).then(r => (r && r.items) || []).catch(() => []);
+        const read = key => items(key).then(list => list.map(i => i.name || i.label || i.title).filter(Boolean));
+        const batchItems = await items('batches');
+        // Academic years (a short course has no batch: its "batch" is the academic year, as everywhere in the system):
+        // those of Settings > Batches, and 2026 up to next year
+        state.years = [...new Set([...batchItems.map(b => String(b.academicYear || '')).filter(y => /^\d{4}$/.test(y)),
+            ...Array.from({ length: Math.max(2, new Date().getFullYear() + 2 - 2026) }, (_, i) => String(2026 + i))])].sort((a, b) => b.localeCompare(a));
+        const batches = batchItems.filter(b => b.name).sort((a, b) => String(b.dateFrom || '').localeCompare(String(a.dateFrom || ''))).map(b => b.name);
+        const [groups, intakes, choices] = await Promise.all([read('studentTypes'), read('enrollmentTypes'),
             state.choices ? state.choices : call('GET', '/report-choices').catch(() => ({ batches: [], lists: [] }))]);
         state.choices = state.choices || choices;
         // as set up in the system: Settings > Batches, Student Types and Enrollment (plus any value students already have)
-        state.scopeLists = { loaded: true, batches: [...new Set([...batches, ...(choices.batches || [])])], groups,
+        state.scopeLists = { loaded: true, batches: [...new Set([...batches, ...(choices.batches || [])])].filter(b => !isYear(b)), groups,
             intakes: [...new Set([...intakes, ...(choices.intakes || [])])], cohorts: choices.lists || [] };
+    }
+
+    /* A short course has no batch: wherever a Course box sits beside a Batch box, choosing a short course turns the Batch box
+       into "Academic Year" (the years of Settings > Batches), as in the rest of the system; another course turns it back. */
+    const isShort = course => !!(course && state.shortCourses && state.shortCourses.has(course));
+    const isYear = v => /^\d{4}$/.test(String(v || ''));
+    const batchLabel = course => isShort(course) ? 'Academic Year' : 'Batch';
+    const batchChoices = (course, chosen, blank) => {
+        const short = isShort(course);
+        const keep = chosen && isYear(chosen) === short ? chosen : '';   // a batch name is not a year, and the other way round
+        return scopeOptions(short ? state.years : (state.scopeLists || {}).batches, keep, blank || (short ? '-- all academic years --' : '-- all batches --'));
+    };
+    // Turns an existing Batch box (and its label) to follow the course chosen
+    function followCourse(select, course, blank) {
+        if (!select) return;
+        select.innerHTML = batchChoices(course, select.value, blank);
+        const label = select.closest('.fin-rc-row') && select.closest('.fin-rc-row').querySelector('label');
+        if (label) {
+            const tick = label.querySelector('input');
+            label.textContent = ' ' + batchLabel(course);
+            if (tick) label.prepend(tick);
+        }
+    }
+
+    /* Replicate for: a "Select" drop-down of tick boxes, one per course and year ("YEAR 1 - course"; a short course: the whole
+       course), the class being edited left out. Value "course|year". */
+    function replicateBox(g) {
+        const items = [];
+        for (const c of state.courses) {
+            if (isShort(c)) { if (!g || c !== g.course) items.push([c + '|1|S', 'WHOLE COURSE - ' + c]); continue; }
+            for (let y = 1; y <= ((state.courseYears && state.courseYears.get(c)) || 1); y++) {
+                if (g && c === g.course && y === Number(state.gridYear)) continue;
+                items.push([c + '|' + y, 'YEAR ' + y + ' - ' + c]);
+            }
+        }
+        return `<details class="fin-dd" id="finReplicate"><summary><span id="finReplicateText">Select</span></summary><div class="fin-dd-list">
+            ${items.map(([v, t]) => `<label><input type="checkbox" data-replicate value="${esc(v)}"> ${esc(t)}</label>`).join('') || '<small class="fin-note">No other course.</small>'}</div></details>`;
     }
 
     function gridTotals() {
@@ -1115,6 +1168,8 @@
         const short = state.shortCourses && state.shortCourses.has(course);
         state.gridYear = short ? 1 : (form.elements.year ? form.elements.year.value : 1) || 1;
         state.gridScope = Object.fromEntries(['batch', 'studentType', 'cohort', 'cohortFilter'].map(k => [k, form.elements[k] ? form.elements[k].value : '']));
+        // a short course takes an academic year, another course a batch: a value of the other kind is dropped
+        if (state.gridScope.batch && isYear(state.gridScope.batch) !== short) state.gridScope.batch = '';
         try {
             state.grid = await call('GET', `/fee-grid?course=${encodeURIComponent(course)}&year=${state.gridYear}${short ? '&short=1' : ''}${scopeQuery(state.gridScope)}`);
             await show('fees');
@@ -1129,11 +1184,11 @@
             incomeClass: (tr.querySelector('select[data-class]') || {}).value || '',
             amounts: Object.fromEntries([...tr.querySelectorAll('input[data-term]')].map(i => [i.dataset.term, i.value.trim()])) }));
         if (rows.some(r => Object.values(r.amounts).some(v => v !== '' && (!Number.isFinite(Number(v)) || Number(v) < 0)))) return showToast('Amounts must be numbers (0 or more).', 'warning');
-        const replicateFor = [...form.elements.replicate.selectedOptions].map(o => o.value);
+        const replicateFor = [...form.querySelectorAll('[data-replicate]:checked')].map(i => i.value);
         const filled = rows.filter(r => Object.values(r.amounts).some(v => v !== '')).length;
         const sc = state.gridScope || {};
         if (!await fewaConfirm(`Save the fee structure of ${g.course} (${g.terms.join(', ')})${scopeText(sc) ? ' for ' + scopeText(sc) : ' for everyone'}: ${filled} fee${filled === 1 ? '' : 's'} with amounts?` +
-            (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Fees already posted to students stay as they are.')) return;
+            (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.map(v => { const [c, y] = v.split('|'); return isShort(c) ? c : 'YEAR ' + y + ' - ' + c; }).join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Fees already posted to students stay as they are.')) return;
         try {
             const r = await call('PUT', '/fee-grid', { course: g.course, year: state.gridYear, short: g.terms.length === 1, rows, replicateFor, ...sc });
             showToast(`Fee structure saved: ${r.added} added, ${r.changed} changed, ${r.removed} taken off${r.classes ? `, ${r.classes} income class(es)` : ''}.`);
@@ -1148,11 +1203,11 @@
         { field: 'fee', title: 'Fee', required: true, choices: (state.feeTypes || []).map(f => f.name) },
         { field: 'period', title: 'Period', required: true, choices: state.terms, help: 'e.g. SEMESTER 1 (a short course: SEMESTER 1 = the whole course)' },
         { field: 'amount', title: 'Amount (KES)', required: true },
-        { field: 'batch', title: 'Batch', choices: (state.scopeLists || {}).batches || [], help: 'Optional: only for this batch (empty = every batch)' },
+        { field: 'batch', title: 'Batch / Academic Year', choices: [...((state.scopeLists || {}).batches || []), ...(state.years || [])], help: 'Optional: only for this batch; a short course: its academic year, e.g. 2026 (empty = all)' },
         { field: 'studentType', title: 'Group', choices: (state.scopeLists || {}).groups || [], help: 'Optional: the Student Type (empty = every group)' },
         { field: 'cohort', title: 'Cohort', choices: (state.scopeLists || {}).cohorts || [], help: 'Optional: a student list of Fee Setup > Lists' },
         { field: 'cohortFilter', title: 'Cohort Filter', choices: ['NEW STUDENTS', 'CONTINUING STUDENTS'], help: 'Optional: empty = all students' }];
-    const feeUploadHtml = () => mayEdit() ? `<div class="fin-rep-head">Upload fee structures from Excel</div>
+    const feeUploadHtml = () => mayStructure() ? `<div class="fin-rep-head">Upload fee structures from Excel</div>
         <p class="fin-info">Fill in the fee structure template, one fee per row, then upload it.</p>
         <div class="fin-fs-upload">
             <div class="fin-fs-card"><span class="fin-xl">X</span><div><b>Fee structure template</b><br><small>Course, fee, period and amount per row; batch, group, cohort and cohort filter if needed.</small></div>
@@ -1217,14 +1272,14 @@
                 <div class="fin-rep-head">Bill students</div>
                 <p class="fin-info">Choose the course, batch and period, then Preview to see who will be billed before you post.</p>
                 <form id="finBillForm" data-form="bill" data-no-save-question class="fin-rc-form" autocomplete="off">
-                  ${frow('Course', `<select name="course">${courseOptions('', '-- include all --')}</select>`)}
+                  ${frow('Course', `<select name="course" data-act="bill-course">${courseOptions('', '-- include all --')}</select>`)}
                   ${frow('Year', `<select name="year" data-act="bill-year"><option value="">-- all classes --</option>${Array.from({ length: years }, (_, i) => `<option value="${i + 1}">YEAR ${i + 1}</option>`).join('')}</select>`,
                       'Choose a year to see only its periods; leave "-- all classes --" for every period.')}
-                  ${frow('Batch', `<select name="batch">${opt(state.scopeLists.batches, '-- all batches --')}</select>`)}
+                  ${frow('Batch', `<select name="batch">${batchChoices('', '')}</select>`)}
                   ${frow('Period', `<select name="term" required>${termOptions(state.term)}</select>`)}
                   ${frow('Student', `<div class="fin-find"><input id="finBillFind" type="search" placeholder="name or admission number (optional)"><div id="finBillFindList" class="fin-found"></div></div>`,
                       state.billStudent ? `Only <b>${esc(state.billStudent.name)}</b> <button type="button" class="fin-link" data-act="bill-clear" style="display:inline">(clear)</button>` : 'Optional: to bill one student, pick them from the list as you type.', 'finBillFind')}
-                  ${frow('', `<div class="fin-actions">${mayAdd() ? '<button type="button" class="btn-submit fin-save" data-act="bill-post">Post pending fees</button>' : ''}
+                  ${frow('', `<div class="fin-actions">${mayBill() ? '<button type="button" class="btn-submit fin-save" data-act="bill-post">Post pending fees</button>' : ''}
                       <button type="submit" class="btn-secondary">Preview</button></div>
                       <small class="fin-note"><button type="button" class="fin-link" data-act="tab" data-tab="fees" style="display:inline">Fee structures</button> &middot;
                       <button type="button" class="fin-link" data-act="tab" data-tab="payments" style="display:inline">Statements and reports</button></small>`)}
@@ -1238,17 +1293,18 @@
                 </form><div id="finRevOut"></div>` : ''}
               </div>
               <div>
-                ${mayAdd() ? `<div class="fin-rep-head">Debit and credit notes</div>
+                ${mayNotes() ? `<div class="fin-rep-head">Debit and credit notes</div>
                 <p class="fin-info">Choose debit (adds to the balance) or credit (reduces it), the student, the fee and the amount.</p>
                 <form id="finNoteForm" data-form="note" data-no-save-question class="fin-rc-form" autocomplete="off">
-                  ${frow('Type', `<select name="type"><option value="debit">Debit note - adds to the student's balance</option>${mayEdit() ? '<option value="credit">Credit note - reduces the student\'s balance</option>' : ''}</select>`)}
+                  ${frow('Type', `<select name="type"><option value="debit">Debit note - adds to the student's balance</option>${mayNotes() ? '<option value="credit">Credit note - reduces the student\'s balance</option>' : ''}</select>`)}
                   ${frow('Student', `<div class="fin-find"><input id="finNoteFind" type="search" placeholder="name or admission number"><div id="finNoteFindList" class="fin-found"></div></div>`,
                       state.noteStudent ? `Chosen: <b>${esc(state.noteStudent.name)} (${esc(state.noteStudent.admNo)})</b>` : '', 'finNoteFind')}
                   ${frow('Fee type', `<div class="fin-with-btn"><select name="feeType" data-act="note-fee">${opt((state.feeTypes || []).map(f => f.name), '-- select one --')}</select>
                       ${can('finance', 'setup') ? '<button type="button" class="btn-secondary btn-small" data-act="note-add-fee" title="Add a fee type (Fee Setup > Fee Types)">+</button>' : ''}</div>`)}
                   ${frow('Sub fee type', '<select name="subFee" id="finNoteSub"><option value=""></option></select>', 'Optional: only for a fee under the fee type above (its vote heads).')}
                   ${frow('Amount', '<input name="amount" type="number" min="0.01" step="0.01">')}
-                  ${frow('Period and batch', `<div class="fin-two"><select name="term">${termOptions(state.term)}</select><select name="batch" disabled title="The student's batch"><option>${esc(state.noteStudent ? state.noteStudent.batch || '- no batch -' : '-- select one --')}</option></select></div>`)}
+                  ${frow(state.noteStudent && isShort(state.noteStudent.course) ? 'Period and academic year' : 'Period and batch', `<div class="fin-two"><select name="term">${state.noteStudent && isShort(state.noteStudent.course)
+                      ? `<option value="SEMESTER 1">${esc(state.shortCourses.get(state.noteStudent.course))} - whole course</option>` : termOptions(state.term)}</select><select name="batch" disabled title="The student's batch"><option>${esc(state.noteStudent ? state.noteStudent.batch || '- no batch -' : '-- select one --')}</option></select></div>`)}
                   ${frow('Reason', '<input name="reason" maxlength="300" placeholder="why this note is posted">')}
                   ${frow('', '<button type="submit" class="btn-submit fin-save">Post note</button>')}
                 </form>
@@ -1548,6 +1604,15 @@
             try { await call('DELETE', '/fee-structure/' + encodeURIComponent(el.dataset.id)); show('fees'); } catch (err) { fail(err); }
         },
         'post-confirm': confirmPost,
+        // A short course: Batch becomes Academic Year (and the whole course is one period)
+        'rep-course': el => followCourse(document.querySelector('#finRepFilters select[name=batch]'), el.value),
+        'bill-course': el => {
+            const f = document.getElementById('finBillForm'), short = isShort(el.value);
+            followCourse(f.elements.batch, el.value);
+            f.elements.year.disabled = short;
+            if (short) { f.elements.year.value = ''; f.elements.term.innerHTML = `<option value="SEMESTER 1">${esc(state.shortCourses.get(el.value))} - whole course</option>`; }
+            else actions['bill-year'](f.elements.year);
+        },
         // Invoice tab
         'bill-year': el => {
             const y = Number(el.value), box = document.querySelector('#finBillForm select[name=term]');
@@ -1608,6 +1673,7 @@
         },
         // Fee structure per class
         'grid-load': () => loadGrid(),
+        'go-fee-setup': () => { const link = document.querySelector('#sidebar [data-open="finance-setup"]'); if (link) link.click(); },
         'grid-view': () => { state.feeListOpen = true; const d = document.getElementById('finFeeList'); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); },
         'fs-template': async () => { try { await FewaExcel.template(FS_TEMPLATE, fsColumns(), 'Fee structure'); } catch (err) { fail(err); } },
         'fs-upload': uploadFeeFile,
@@ -1775,7 +1841,16 @@
             const el = event.target.closest('[data-act]');
             if (el && el.tagName !== 'SELECT' && actions[el.dataset.act]) actions[el.dataset.act](el);
         });
+        // Replicate for: the drop-down says how many are ticked, and closes when clicking elsewhere
+        document.addEventListener('click', event => {
+            const dd = document.getElementById('finReplicate');
+            if (dd && dd.open && !dd.contains(event.target)) dd.open = false;
+        });
         app().addEventListener('change', event => {
+            if (event.target.matches('[data-replicate]')) {
+                const n = document.querySelectorAll('[data-replicate]:checked').length;
+                document.getElementById('finReplicateText').textContent = n ? `${n} chosen` : 'Select';
+            }
             // Fee structure: the fee items follow the chosen course
             const pick = event.target.closest('form[data-form="fee"] select[name="course"]');
             if (pick) {
