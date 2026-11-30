@@ -283,7 +283,7 @@ async function discountsFor(db, studentId) {
         db.query(`SELECT lower(trim(fee_name)) AS name, upper(coalesce(discount_eligible, '')) AS eligible FROM ${T('fee_types')}`),
         schoolOf(db, student.admission_course)
     ]);
-    const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
     const noDiscount = new Set(types.filter(t => t.eligible.startsWith('N')).map(t => t.name));
     const out = [];
     for (const d of defs) {
@@ -315,13 +315,32 @@ async function payDetailsFor(db, studentId) {
             FROM ${T('school_payment_methods')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY payment_method`),
         db.query(`SELECT bank_name AS "bankName", branch, account_name AS "accountName", account_number AS "accountNumber" FROM ${T('bank_accounts')}`)
     ]);
-    const mine = String((st && st.school) || '').trim().toLowerCase();
-    return methods.filter(m => !String(m.school || '').trim() || !mine || String(m.school).trim().toLowerCase() === mine).map(m => {
-        const label = String(m.bankAccount || '').trim().toLowerCase();
-        const bank = banks.find(b => [b.bankName, b.accountNumber].filter(Boolean).join(' - ').trim().toLowerCase() === label) || {};
-        return { method: m.method || '', payNumber: m.payNumber || '', accountFormat: m.accountFormat || '', bankName: bank.bankName || '', branch: bank.branch || '',
-            accountName: bank.accountName || '', accountNumber: bank.accountNumber || '' };
-    }).filter(m => m.payNumber || m.accountNumber);
+    // Names compared ignoring case and extra spaces ("School of  Cosmetology")
+    const key = v => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const mine = key(st && st.school);
+    const isMpesa = name => /M-?\s?PESA|PAYBILL|TILL/i.test(String(name || ''));
+    /* One line per M-Pesa paybill / till, and one line per bank account with the methods that pay into it
+       (School Payment Methods keeps one row per method, so the same bank would otherwise be listed again and again).
+       An M-Pesa row without a paybill number says nothing to the student, so it is left out. */
+    const out = [], seen = new Map();
+    for (const m of methods.filter(m => !key(m.school) || !mine || key(m.school) === mine)) {
+        if (isMpesa(m.method)) {
+            if (!m.payNumber) continue;
+            const id = 'mpesa|' + m.payNumber + '|' + key(m.accountFormat);
+            if (!seen.has(id)) { seen.set(id, true); out.push({ kind: 'mpesa', method: m.method, payNumber: m.payNumber, accountFormat: m.accountFormat || '' }); }
+            continue;
+        }
+        const bank = banks.find(b => key([b.bankName, b.accountNumber].filter(Boolean).join(' - ')) === key(m.bankAccount));
+        if (!bank || !bank.accountNumber) continue;
+        const id = 'bank|' + key(bank.accountNumber);
+        if (!seen.has(id)) {
+            const line = { kind: 'bank', methods: [], bankName: bank.bankName || '', branch: bank.branch || '', accountName: bank.accountName || '',
+                accountNumber: bank.accountNumber };
+            seen.set(id, line); out.push(line);
+        }
+        seen.get(id).methods.push(m.method);
+    }
+    return out;
 }
 
 async function addFeeItem(session, body) {

@@ -53,6 +53,8 @@
     const box = name => document.getElementById('fs_' + name);
     const methodNames = () => { const saved = names('payment_methods', 'name'); return saved.length ? saved : DEFAULT_METHODS; };
     const bankLabel = r => [r.bankName, r.accountNumber].filter(Boolean).join(' - ');
+    // M-Pesa (Paybill / Till) payment methods: they carry a paybill number instead of using the bank account
+    const isMpesa = name => /M-?\s?PESA|PAYBILL|TILL/i.test(String(name || ''));
 
     const TABS = [
         {
@@ -243,11 +245,17 @@
                 { name: 'school', label: 'School', type: 'select', options: () => state.schools, required: true, refill: true },
                 { name: 'bankAccount', label: 'Bank', type: 'select', refill: true,
                     options: () => rows('bank_accounts').filter(r => r.status !== 'INACTIVE' && (!r.school || !box('school') || !box('school').value
-                        || same(r.school, box('school').value))).map(bankLabel) }
+                        || same(r.school, box('school').value))).map(bankLabel) },
+                // Saved on the M-Pesa row(s) of this school and bank; the Student Portal shows them under "How to Pay"
+                { name: 'payNumber', label: 'M-Pesa Paybill / Till No', type: 'text', max: 20, placeholder: 'e.g. 522522',
+                    hint: 'Only for M-Pesa. Students see it under How to Pay.' },
+                { name: 'accountFormat', label: 'M-Pesa Account No', type: 'text', max: 40, upper: true, placeholder: "blank = the student's AdmNo",
+                    hint: "What students type as the account. Blank = each student's own AdmNo." }
             ],
             // One row per school, bank and payment method; the ticks below the boxes add and take off rows
             ticks: { field: 'paymentMethod', options: () => names('payment_methods', 'name') },
-            columns: [['School', r => r.school], ['Bank', r => r.bankAccount || 'No bank'], ['Payment method', r => r.paymentMethod]],
+            columns: [['School', r => r.school], ['Bank', r => r.bankAccount || 'No bank'], ['Payment method', r => r.paymentMethod],
+                ['Paybill / Till', r => isMpesa(r.paymentMethod) ? [r.payNumber, r.payNumber ? 'account ' + (r.accountFormat || 'AdmNo') : ''].filter(Boolean).join(', ') : '']],
             sort: (a, b) => String(a.school).localeCompare(String(b.school)) || String(a.bankAccount).localeCompare(String(b.bankAccount))
                 || String(a.paymentMethod).localeCompare(String(b.paymentMethod)),
             same: (a, b) => same(a.school, b.school) && same(a.paymentMethod, b.paymentMethod) && same(a.bankAccount, b.bankAccount),
@@ -260,10 +268,13 @@
                 { name: 'bankCode', label: 'Bank Code', type: 'text', required: true, max: 40 },
                 { name: 'bankName', label: 'Bank Name', type: 'text', required: true, max: 100 },
                 { name: 'accountNumber', label: 'Bank Account No', type: 'text', max: 40 },
+                { name: 'accountName', label: 'Account Name', type: 'text', max: 100, placeholder: 'e.g. FEWA Beauty & Fashion College' },
+                { name: 'branch', label: 'Branch', type: 'text', max: 60 },
                 { name: 'source', label: 'Source', type: 'text', max: 60, upper: true, placeholder: 'e.g. MPESA',
                     hint: 'The online payment channel that pays into this account, if any.' }
             ],
-            columns: [['Bank name', r => r.bankName], ['Bank code', r => r.bankCode], ['Account no', r => r.accountNumber], ['Source', r => r.source],
+            columns: [['Bank name', r => r.bankName], ['Bank code', r => r.bankCode], ['Account no', r => r.accountNumber],
+                ['Account name', r => r.accountName], ['Branch', r => r.branch], ['Source', r => r.source],
                 ['Currency', r => r.currency]],
             sort: (a, b) => String(a.bankName).localeCompare(String(b.bankName)),
             same: (a, b) => same(a.bankCode, b.bankCode) && same(a.accountNumber, b.accountNumber),
@@ -444,6 +455,10 @@
         const school = box('school').value, bank = box('bankAccount').value, key = school + '|' + bank;
         if (area.childElementCount && ticksFor === key) return;
         ticksFor = key;
+        // The paybill / account already saved for this school and bank
+        const mpesa = rows(t.store).find(r => same(r.school, school) && same(r.bankAccount, bank) && isMpesa(r[t.ticks.field]) && r.payNumber);
+        box('payNumber').value = mpesa ? mpesa.payNumber : '';
+        box('accountFormat').value = mpesa ? mpesa.accountFormat || '' : '';
         const methods = t.ticks.options();
         if (!school) { area.innerHTML = '<p class="fin-note">Choose a school to tick the payment methods it accepts.</p>'; return; }
         if (!methods.length) { area.innerHTML = '<p class="fin-note">Add the payment methods on the Payment Methods tab first.</p>'; return; }
@@ -457,14 +472,24 @@
         if (!school) return alert('Please fill in: School.');
         const chosen = [...document.querySelectorAll('#fsTicks [data-method]')].filter(c => c.checked).map(c => c.dataset.method);
         const existing = rows(t.store).filter(r => same(r.school, school) && same(r.bankAccount, bank));
+        const payNumber = box('payNumber').value.trim().replace(/\s+/g, '');
+        const accountFormat = box('accountFormat').value.trim().replace(/\s+/g, ' ').toUpperCase();
+        if (payNumber && !/^[0-9]{4,10}$/.test(payNumber)) return alert('M-Pesa Paybill / Till No: digits only (4 to 10).');
+        if (payNumber && !chosen.some(isMpesa)) return alert('Tick the M-Pesa payment method for the Paybill / Till number, or clear the number.');
+        const mpesaOf = m => isMpesa(m) ? { payNumber, accountFormat: payNumber ? accountFormat : '' } : {};
         const add = chosen.filter(m => !existing.some(r => same(r[t.ticks.field], m)));
         const off = existing.filter(r => !chosen.some(m => same(r[t.ticks.field], m)));
-        if (!add.length && !off.length) return alert('Nothing was changed: tick or untick a payment method first.');
-        const parts = [add.length ? `${add.length} added` : '', off.length ? `${off.length} taken off` : ''].filter(Boolean).join(', ');
+        // M-Pesa rows that stay but whose paybill / account changed
+        const renew = existing.filter(r => !off.includes(r) && isMpesa(r[t.ticks.field])
+            && ((r.payNumber || '') !== payNumber || (r.accountFormat || '') !== (payNumber ? accountFormat : '')));
+        if (!add.length && !off.length && !renew.length) return alert('Nothing was changed: tick or untick a payment method first.');
+        const parts = [add.length ? `${add.length} added` : '', off.length ? `${off.length} taken off` : '',
+            renew.length ? 'M-Pesa paybill changed' : ''].filter(Boolean).join(', ');
         if (!await fewaConfirm(`Save the payment methods of ${school}${bank ? ' (' + bank + ')' : ''}? ${parts}.`)) return;
         try {
-            for (const m of add) await fewaDB.put(t.store, { school, bankAccount: bank, [t.ticks.field]: m, status: 'ACTIVE', id: newId(),
+            for (const m of add) await fewaDB.put(t.store, { school, bankAccount: bank, [t.ticks.field]: m, ...mpesaOf(m), status: 'ACTIVE', id: newId(),
                 updatedAt: new Date().toISOString(), updatedBy: currentUser() || '' });
+            for (const r of renew) await fewaDB.put(t.store, { ...r, ...mpesaOf(r[t.ticks.field]), updatedAt: new Date().toISOString(), updatedBy: currentUser() || '' });
             for (const r of off) await fewaDB.remove(t.store, r.id);
             showToast(`Payment methods of ${school} saved.`);
             ticksFor = null;

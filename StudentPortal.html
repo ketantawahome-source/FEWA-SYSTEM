@@ -158,16 +158,18 @@
         function payHow() {
             const d = feePayDetails || {};
             const parts = [];
-            // The school's payment methods from Fee Setup first (paybill / till, or bank account); the older single details when there are none
-            for (const m of feePayMethods) {
-                const account = /adm/i.test(m.accountFormat) || !m.accountFormat ? student.admNo : m.accountFormat;
-                if (m.payNumber) parts.push(`${escapeHtml(m.method || 'M-Pesa')} Paybill / Till <b>${escapeHtml(m.payNumber)}</b>, account <b>${escapeHtml(account)}</b>`);
-                else parts.push(`${escapeHtml(m.bankName || m.method || 'Bank')}${m.branch ? ' ' + escapeHtml(m.branch) : ''}, account name ${escapeHtml(m.accountName || '')}, account no. <b>${escapeHtml(m.accountNumber)}</b>`);
+            // The school's payment methods from Fee Setup (one line per paybill / till and per bank account); for M-Pesa or bank
+            // when Fee Setup has none of that kind, the older single payment details
+            const bankLine = (name, branch, accountName, accountNo, how) => `${escapeHtml(name || 'Bank')}${branch ? ', ' + escapeHtml(branch) + ' branch' : ''}`
+                + `${accountName ? ', account name ' + escapeHtml(accountName) : ''}, account no. <b>${escapeHtml(accountNo)}</b>${how ? ` <small>(${escapeHtml(how)})</small>` : ''}`;
+            const mpesa = feePayMethods.filter(m => m.kind === 'mpesa'), banks = feePayMethods.filter(m => m.kind === 'bank');
+            for (const m of mpesa) {
+                const account = !m.accountFormat || /adm/i.test(m.accountFormat) ? student.admNo : m.accountFormat;
+                parts.push(`M-Pesa Paybill / Till <b>${escapeHtml(m.payNumber)}</b>, account <b>${escapeHtml(account)}</b>`);
             }
-            if (!parts.length) {
-            if (d.mpesaPaybill) parts.push(`M-Pesa Paybill / Till <b>${escapeHtml(d.mpesaPaybill)}</b>, account <b>${escapeHtml(d.mpesaAccount || student.admNo)}</b>`);
-            if (d.bankAccountNo) parts.push(`${escapeHtml(d.bankName || 'Bank')}${d.bankBranch ? ' ' + escapeHtml(d.bankBranch) : ''}, account name ${escapeHtml(d.bankAccountName || '')}, account no. <b>${escapeHtml(d.bankAccountNo)}</b>`);
-            }
+            if (!mpesa.length && d.mpesaPaybill) parts.push(`M-Pesa Paybill / Till <b>${escapeHtml(d.mpesaPaybill)}</b>, account <b>${escapeHtml(d.mpesaAccount || student.admNo)}</b>`);
+            for (const b of banks) parts.push(bankLine(b.bankName, b.branch, b.accountName, b.accountNumber, (b.methods || []).join(', ')));
+            if (!banks.length && d.bankAccountNo) parts.push(bankLine(d.bankName, d.bankBranch, d.bankAccountName, d.bankAccountNo, ''));
             return parts.length ? `<div class="report-subtitle">How to Pay</div><p>${parts.join('<br>')}</p><p><small>Quote your AdmNo <b>${escapeHtml(student.admNo)}</b> as the reference. Payments appear here once the accounts office has recorded them.</small></p>` : '';
         }
         let documentFiles = [];
