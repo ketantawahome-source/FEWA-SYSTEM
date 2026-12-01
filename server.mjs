@@ -45,7 +45,7 @@
 import http from 'node:http';
 import { execFile } from 'node:child_process';
 import { initBackups } from './backups.mjs';
-import { initFinance } from './finance.mjs';
+import { initFinance, startAutoBilling } from './finance.mjs';
 import { handleApi } from './server/api/router.mjs';
 import { forgetAccountCount, forgetSessions, isHttps, passwordAcceptable } from './server/auth/sessions.mjs';
 import { SMALL_BODY_BYTES, listenAddress, port, root } from './server/core/config.mjs';
@@ -141,6 +141,8 @@ server.listen(port, listenAddress, () => {
     connectDatabase();
     // Short course students are made inactive when their 3-month batch has ended (checked every hour)
     startShortCourseCheck(reportError);
+    // Fees billed by themselves when a period starts (only with Global Settings FINANCE_AUTO_BILLING_ENABLED YES)
+    startAutoBilling(reportError);
     // Course names saying "1 YEARS" become "1 YEAR" everywhere (once)
     startCourseNameCheck(reportError);
     // Render's free plan puts the online system to sleep after 15 minutes without visitors, and the first visit

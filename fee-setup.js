@@ -57,7 +57,7 @@
     const TABS = [
         {
             key: 'feeTypes', title: 'Fee Types', store: 'fee_types', save: 'Save fee type',
-            note: 'Define the fees the school charges and how each is billed.',
+            note: 'Define the fees the school charges and how each is billed. Payments uses them everywhere: the fee structure, billing (Optional, Charge once, Charge once every year, Continuing students only, Discount eligible are followed), notes and reports.',
             fields: [
                 { name: 'feeName', label: 'Fee Name', type: 'text', required: true, max: 100, placeholder: 'For example Tuition Fee',
                     list: () => names('fee_types', 'feeName') },
@@ -151,7 +151,7 @@
         },
         {
             key: 'discountAmounts', title: 'Discount Amounts', store: 'discount_amounts', save: 'Save discount amount',
-            note: 'Set how much each discount type takes off a fee, per term and batch.',
+            note: 'Set how much each discount type takes off a fee, per term and batch. They are offered to the students they fit on Payments > Student Fee (Give).',
             fields: [
                 // Choosing the institution narrows the Batch box to its batches
                 { name: 'school', label: 'Institution', type: 'select', options: () => state.schools, refill: true },
@@ -183,7 +183,7 @@
         },
         {
             key: 'discountsSurcharges', title: 'Discounts & Surcharges', store: 'discounts_surcharges', save: 'Save Discount',
-            note: 'Set the discounts and surcharges applied to school fees for a term and batch.',
+            note: 'Set the discounts and surcharges applied to school fees for a term and batch. Payments > Student Fee offers them: a discount until its cut-off date (Give), a surcharge after it to students who still owe (Apply). Family discounts are not offered yet (brothers and sisters are not linked).',
             fields: [
                 // Applies To: the fee it is worked out on (ALL FEES = the whole bill)
                 { name: 'appliesTo', label: 'Applies To', type: 'select', required: true, options: () => ['ALL FEES', ...names('fee_types', 'feeName')] },
@@ -226,7 +226,7 @@
         },
         {
             key: 'paymentMethods', title: 'Payment Methods', store: 'payment_methods', save: 'Add Payment Method',
-            note: 'Define the payment methods the school accepts.',
+            note: 'Define the payment methods the school accepts. They are the Payment Method choices of Payments > Receipt.',
             fields: [
                 { name: 'name', label: 'Name', type: 'text', required: true, max: 60, upper: true, placeholder: 'e.g. MPESA', list: () => DEFAULT_METHODS }
             ],
@@ -256,7 +256,7 @@
         },
         {
             key: 'bankAccounts', title: 'Bank Accounts', store: 'bank_accounts', save: 'Save Bank Details',
-            note: "Define the school's bank accounts.",
+            note: "Define the school's bank accounts. They are the Deposit to choices of Payments > Receipt, and their M-Pesa Paybill shows on the Student Portal (How to Pay).",
             fields: [
                 { name: 'bankCode', label: 'Bank Code', type: 'text', required: true, max: 40 },
                 { name: 'bankName', label: 'Bank Name', type: 'text', required: true, max: 100 },
@@ -282,7 +282,7 @@
         },
         {
             key: 'lists', title: 'Lists', store: 'student_lists', save: 'Save',
-            note: 'Create and manage lists of students. The lists of the chosen batch and period are shown below; click the pencil to change one.',
+            note: 'Create and manage lists of students. A list with a List charge bills its members when students are billed (Payments > Invoice), by its Charge Type. The lists of the chosen batch and period are shown below; click the pencil to change one.',
             optionsLabel: 'Self onboard', needFilter: 'school', members: true,
             fields: [
                 { name: 'school', label: 'School', type: 'select', required: true, options: () => state.schools, filter: true, refill: true },

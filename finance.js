@@ -31,6 +31,7 @@
     const mayVoid = () => can('finance', 'void');
     // the Payments tabs' own rights (auth.js ROLE_OPERATIONS; roles set up before have them through Edit Fees / Record Fee Payments)
     const mayAllocate = () => can('finance', 'allocate'), mayStructure = () => can('finance', 'structure'), mayBill = () => can('finance', 'bill'),
+        mayWaiver = () => can('finance', 'waiver'), mayProspect = () => can('finance', 'prospect'),
         mayDebit = () => can('finance', 'debit'), mayCredit = () => can('finance', 'credit'), mayNotes = () => mayDebit() || mayCredit(),
         mayRemind = () => can('finance', 'remind');
 
@@ -246,7 +247,7 @@
         const row = (label, html, required, id) => `<div class="fin-rc-row"><label${id ? ` for="${id}"` : ''}>${label}${required ? ' <span class="req">*</span>' : ''}</label><div>${html}</div></div>`;
         // more than the cash office: Deposit to is required (unless Global Settings FINANCE_DEPOSIT_ACCOUNT_REQUIRED is NO)
         const banks = deposits.length > 1 && state.controls.depositRequired !== false;
-        if (state.controls.prospectReceipting === false) state.payer = 'student';
+        if (state.controls.prospectReceipting === false || !mayProspect()) state.payer = 'student';
         const oldest = state.controls.receiptBackdateDays ? (() => { const d = new Date(today() + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - state.controls.receiptBackdateDays); return d.toISOString().slice(0, 10); })() : '';
         return {
             html: `<div class="fin-rc-title">Receipt a payment</div>
@@ -260,7 +261,7 @@
                 <div class="fin-rc-section">STUDENT</div>
                 ${row('Receipt Type', `<div class="fin-seg" role="group">
                     <button type="button" data-act="payer" data-payer="student" class="${isProspect() ? '' : 'on'}">Student Receipting</button>
-                    ${state.controls.prospectReceipting === false ? '' : `<button type="button" data-act="payer" data-payer="prospect" class="${isProspect() ? 'on' : ''}">Prospect Receipting</button>`}</div>`)}
+                    ${state.controls.prospectReceipting === false || !mayProspect() ? '' : `<button type="button" data-act="payer" data-payer="prospect" class="${isProspect() ? 'on' : ''}">Prospect Receipting</button>`}</div>`)}
                 ${row(isProspect() ? 'Prospect' : 'Student', `<div class="fin-find"><input id="finPayFind" type="search" autocomplete="off"
                         placeholder="${isProspect() ? 'Prospect no. (e.g. PRP-00012) or name' : 'AdmNo or name, e.g. HD01/001 or Amina'}">
                     <div id="finPayFindList" class="fin-found"></div></div><div id="finPicked">${payerChosen() ? pickedCard() : ''}</div>`, true, 'finPayFind')}
@@ -977,12 +978,12 @@
                 ${mayAdd() ? '<button type="button" class="btn-secondary" data-act="tab" data-tab="receipt">Receipt a Payment</button>' : ''}</div>
             ${charges}
             <div class="fin-rep-head">Payments</div>${rows}
-            ${mayAdd() ? `<div class="report-subtitle">Add a Charge${mayEdit() ? ' or Waiver' : ''}</div>
+            ${mayAdd() ? `<div class="report-subtitle">Add a Charge${mayWaiver() ? ' or Waiver' : ''}</div>
             <form data-form="charge" class="fin-form"><div class="grid-3">
                 <div class="form-group"><label>Description *</label><input name="description" required maxlength="200" placeholder="e.g. Uniform, Exam fee"></div>
                 ${termField()}
                 <div class="form-group"><label>Amount (KES) *</label><input name="amount" type="number" min="0.01" step="0.01" required></div>
-                ${mayEdit() ? `<div class="form-group"><label>Type</label><select name="kind"><option value="charge">Charge (student owes more)</option><option value="waiver">Waiver / bursary (student owes less)</option></select></div>` : ''}
+                ${mayWaiver() ? `<div class="form-group"><label>Type</label><select name="kind"><option value="charge">Charge (student owes more)</option><option value="waiver">Waiver / bursary (student owes less)</option></select></div>` : ''}
             </div><div class="action-bar"><button type="submit" class="btn-submit">Add</button></div></form>` : ''}
             ${discountsHtml()}`;
     }
@@ -991,11 +992,12 @@
     function discountsHtml() {
         const list = state.discounts || [];
         if (!list.length) return '';
-        return `<div class="report-subtitle">Discounts Available (from Fee Setup)</div>
-            <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Discount</th><th>Fee</th><th>Semester</th><th class="fin-num">Charged</th><th class="fin-num">Takes off</th><th></th></tr></thead><tbody>
-            ${list.map(d => `<tr><td>${esc(d.discountType)} <small>(${d.calculatedAs === 'PERCENT' ? d.value + '%' : kes(d.value)})</small></td><td>${esc(d.feeType || 'All fees')}</td><td>${esc(d.term)}</td>
-                <td class="fin-num">${kes(d.base)}</td><td class="fin-num">${kes(d.amount)}</td><td class="fin-row-actions">${d.given ? '<small>Given</small>'
-                : mayEdit() ? `<button type="button" class="btn-small" data-act="give-discount" data-id="${esc(d.id)}">Give</button>` : ''}</td></tr>`).join('')}
+        // (Fee Setup > Discount Amounts and Discounts & Surcharges: what this student can be given, or charged for paying late)
+        return `<div class="report-subtitle">Discounts and Surcharges Available (from Fee Setup)</div>
+            <div class="table-wrap"><table class="data-table fin-table"><thead><tr><th>Discount / surcharge</th><th>Fee</th><th>Semester</th><th class="fin-num">Charged</th><th class="fin-num">Amount</th><th></th></tr></thead><tbody>
+            ${list.map(d => `<tr><td>${d.kind === 'surcharge' ? '<b>Surcharge:</b> ' : ''}${esc(d.discountType)} <small>(${d.calculatedAs === 'PERCENT' ? d.value + '%' : kes(d.value)}${d.note ? ', ' + esc(d.note) : ''})</small></td><td>${esc(d.feeType || 'All fees')}</td><td>${esc(d.term)}</td>
+                <td class="fin-num">${kes(d.base)}</td><td class="fin-num">${d.kind === 'surcharge' ? '+' : '-'}${kes(d.amount)}</td><td class="fin-row-actions">${d.given ? `<small>${d.kind === 'surcharge' ? 'Applied' : 'Given'}</small>`
+                : (d.kind === 'surcharge' ? mayAdd() : mayWaiver()) ? `<button type="button" class="btn-small" data-act="give-discount" data-id="${esc(d.id)}">${d.kind === 'surcharge' ? 'Apply' : 'Give'}</button>` : ''}</td></tr>`).join('')}
             </tbody></table></div>`;
     }
 
@@ -1587,10 +1589,13 @@
         'print-statement': printStatement,
         'give-discount': async el => {
             const d = (state.discounts || []).find(x => x.id === el.dataset.id);
-            if (!d || !await fewaConfirm(`Give ${state.student.name} the discount "${d.discountType}" on ${d.feeType || 'all fees'} (${d.term})?\n\nIt takes ${kes(d.amount)} off what the student owes. It can be reversed later.`)) return;
+            const surcharge = d && d.kind === 'surcharge';
+            if (!d || !await fewaConfirm(surcharge
+                ? `Apply the surcharge "${d.discountType}" on ${d.feeType || 'all fees'} (${d.term}) to ${state.student.name}?\n\nIt adds ${kes(d.amount)} to what the student owes. It can be reversed later.`
+                : `Give ${state.student.name} the discount "${d.discountType}" on ${d.feeType || 'all fees'} (${d.term})?\n\nIt takes ${kes(d.amount)} off what the student owes. It can be reversed later.`)) return;
             try {
-                await call('POST', '/charge', { studentId: state.student.id, description: d.description, term: d.term, amount: -d.amount });
-                showToast('Discount given.');
+                await call('POST', '/charge', { studentId: state.student.id, description: d.description, term: d.term, amount: surcharge ? d.amount : -d.amount });
+                showToast(surcharge ? 'Surcharge applied.' : 'Discount given.');
                 await loadStudent(state.student.id);
                 document.getElementById('finStatement').innerHTML = statementHtml();
             } catch (err) { fail(err); }

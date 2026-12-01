@@ -32,6 +32,8 @@ export const DEFAULT_CONTROLS = { systemOpen: true, closedMessage: '', staffLogi
     // the largest receipt (0 = the system maximum, KES 10,000,000), and switches for parts of the Payments screens
     receiptBackdateDays: 0, maxReceiptAmount: 0, depositRequired: true, prospectReceipting: true, cashBasis: true,
     manualAllocation: true, feeReminders: true,
+    // closed books, reversal window, credit note limit, automatic billing, yearly receipt numbers, overpayments
+    lockBefore: '', reversalDays: 0, creditNoteLimit: 0, autoBilling: false, yearlyReceiptNo: false, overpayment: true,
     // Which settings the school may change itself (Settings > Organisation Setup > School Settings), ticked by the owner
     schoolMayChange: {} };
 
@@ -55,6 +57,12 @@ export const SETTING_DEFS = [
     { control: 'cashBasis', label: 'Cash Basis receipting', hint: '', name: 'FINANCE_CASH_BASIS_ENABLED', type: 'yesNo', description: 'YES: a receipt may be Cash Basis (income for one fee, not against the balance of the student). NO: every receipt is Accrual Basis (clears the fees).' },
     { control: 'manualAllocation', label: 'Receipts may be allocated by hand', hint: '', name: 'FINANCE_MANUAL_ALLOCATION_ENABLED', type: 'yesNo', description: 'YES: staff with Allocate Receipts may share a receipt between fees (Payments > Allocate). NO: receipts always pay the oldest fees first.' },
     { control: 'feeReminders', label: 'Fee reminders can be sent', hint: '', name: 'FINANCE_FEE_REMINDERS_ENABLED', type: 'yesNo', description: 'YES: fee reminder emails can be sent (Payments > Send). NO: reminders can be prepared but not sent.' },
+    { control: 'lockBefore', label: 'Books closed before (date)', hint: 'YYYY-MM-DD, e.g. 2026-08-31. Empty = not closed.', name: 'FINANCE_LOCK_BEFORE_DATE', type: 'text', max: 10, pattern: /^(\d{4}-\d{2}-\d{2})?$/, description: 'Nothing dated before this day can be added or reversed: receipts, debit and credit notes, charges, reversals. Empty: the books are open. Periods marked CLOSED in the Semester Schedule (accounts status) are closed too.' },
+    { control: 'reversalDays', label: 'Days a receipt can be reversed', hint: '0 = any time.', name: 'FINANCE_REVERSAL_DAYS', type: 'number', max: 3650, description: 'A receipt can only be reversed within this many days of being issued (administrators excepted). 0: any time.' },
+    { control: 'creditNoteLimit', label: 'Largest credit note (KES)', hint: '0 = no limit.', name: 'FINANCE_CREDIT_NOTE_LIMIT', type: 'number', max: 10000000, description: 'The largest credit note, waiver, bursary or discount one person may give at a time (administrators excepted). 0: no limit.' },
+    { control: 'autoBilling', label: 'Bill students automatically', hint: '', name: 'FINANCE_AUTO_BILLING_ENABLED', type: 'yesNo', description: 'YES: when a period of the Semester Schedule starts (its accounts start date, else its start date), its fee structure is billed to the students by itself (checked every hour). A fee is never billed twice. NO: staff bill students (Payments > Invoice).' },
+    { control: 'yearlyReceiptNo', label: 'Receipt numbers start again each year', hint: '', name: 'FINANCE_RECEIPT_NUMBER_YEARLY', type: 'yesNo', description: 'NO: receipts are numbered REC-00001, REC-00002 ... YES: REC/2026/00001, starting again at 00001 each year.' },
+    { control: 'overpayment', label: 'Overpayments allowed', hint: '', name: 'FINANCE_OVERPAYMENT_ALLOWED', type: 'yesNo', description: 'YES: a student may pay more than they owe (the rest is paid in advance). NO: a receipt larger than what the student owes is refused.' },
     { control: 'shortCourses', label: 'Short courses offered', hint: '', name: 'SHORT_COURSES_ENABLED', type: 'yesNo', description: 'NO hides the short courses (Settings, online applications, new students, Course units). Students already on a short course keep it.' }
 ];
 // Checks the changed values in body (only the controls named in keys) and returns the settings with them
@@ -69,7 +77,11 @@ function withChanges(current, body, keys) {
             const n = Number(value);
             if (!Number.isInteger(n) || n < 0 || n > def.max) throw Object.assign(new Error(`${def.name} must be a whole number from 0 to ${def.max}.`), { status: 400 });
             next[def.control] = n;
-        } else next[def.control] = String(value).trim().slice(0, def.max);
+        } else {
+            const text = String(value).trim().slice(0, def.max);
+            if (def.pattern && !def.pattern.test(text)) throw Object.assign(new Error(`${def.name}: ${def.hint}`), { status: 400 });
+            next[def.control] = text;
+        }
     }
     return next;
 }

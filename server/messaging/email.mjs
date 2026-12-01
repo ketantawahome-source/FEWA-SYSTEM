@@ -287,6 +287,7 @@ const RIGHT_FROM = {
     'schedule.view': 'academics.view', 'schedule.edit': 'academics.edit', 'exams.view': 'academics.view', 'exams.edit': 'academics.edit',
     'settings.school': 'settings.edit', 'finance.setup': 'finance.edit',
     'finance.allocate': 'finance.edit', 'finance.structure': 'finance.edit', 'finance.bill': 'finance.add', 'finance.debit': 'finance.add', 'finance.credit': 'finance.edit',
+    'finance.prospect': 'finance.add', 'finance.waiver': 'finance.edit',
     'finance.remind': 'finance.edit'
 };
 // The rights to open groups of reports (each report is built from the student records)

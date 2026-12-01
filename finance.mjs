@@ -22,13 +22,33 @@
      POST   post-fees                        charge the fee structure to the students     finance.add (preview: true only counts) */
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_CONTROLS, globalControls } from './server/global-settings/global-settings.mjs';
-import { allocationOfReceipt, explainBalance, feeReport, invoiceByNo, prepareReminders, reportChoices, reprocessReceipts,
+import { allocate, allocationOfReceipt, explainBalance, feeReport, invoiceByNo, prepareReminders, reportChoices, reprocessReceipts,
     saveAllocation, sendReminders, structureForStudents } from './server/finance/fee-reports.mjs';
 
 let getPool, T, send, readBody, staffCan, mirrorChanged, SMALL_BODY_BYTES;
 
 export function initFinance(from) {
     ({ getPool, T, send, readBody, staffCan, mirrorChanged, SMALL_BODY_BYTES } = from);
+}
+
+/* Automatic billing (Global Settings FINANCE_AUTO_BILLING_ENABLED): every hour, each Semester Schedule period that has started
+   (accounts start date, else start date), has not ended and is not CLOSED is billed to its course (and batch) by postFees,
+   which never bills a fee twice. Off by default. */
+export function startAutoBilling(reportError = () => { }) {
+    const run = async () => {
+        if (!getPool() || !(await financeControls()).autoBilling) return;
+        const now = today();
+        const { rows } = await getPool().query(`SELECT DISTINCT course, coalesce(batch, '') AS batch, period FROM academics.period_schedules
+            WHERE coalesce(trim(course), '') <> '' AND coalesce(trim(period), '') <> '' AND upper(coalesce(accounts_status, 'OPEN')) <> 'CLOSED'
+              AND coalesce(accounts_start_date, start_date) <= $1::date AND coalesce(accounts_end_date, end_date, $1::date) >= $1::date`, [now]);
+        const system = { kind: 'staff', admin: true, account: { username: 'System (automatic billing)' } };
+        let charges = 0;
+        for (const r of rows) charges += (await postFees(system, { term: r.period, course: r.course, batch: r.batch })).charges;
+        if (charges) { mirrorChanged(['charges']); console.log(new Date().toLocaleString(), `Automatic billing: ${charges} fee(s) billed.`); }
+    };
+    const safe = () => run().catch(err => { console.log(new Date().toLocaleString(), 'Automatic billing failed:', err.message); reportError(err); });
+    setTimeout(safe, 90 * 1000).unref();
+    setInterval(safe, 60 * 60 * 1000).unref();
 }
 
 // The filters of the year / course reports and of the reminders (Payments > Report, Send)
@@ -48,7 +68,30 @@ async function financeControls() {
     const on = key => c[key] !== false;
     return { receiptBackdateDays: Number(c.receiptBackdateDays) || 0, maxReceiptAmount: Number(c.maxReceiptAmount) || 0,
         depositRequired: on('depositRequired'), prospectReceipting: on('prospectReceipting'), cashBasis: on('cashBasis'),
-        manualAllocation: on('manualAllocation'), feeReminders: on('feeReminders') };
+        manualAllocation: on('manualAllocation'), feeReminders: on('feeReminders'),
+        lockBefore: /^\d{4}-\d{2}-\d{2}$/.test(String(c.lockBefore || '')) ? c.lockBefore : '', reversalDays: Number(c.reversalDays) || 0,
+        creditNoteLimit: Number(c.creditNoteLimit) || 0, autoBilling: c.autoBilling === true, yearlyReceiptNo: c.yearlyReceiptNo === true,
+        overpayment: on('overpayment') };
+}
+// Closed books: before FINANCE_LOCK_BEFORE_DATE, or a period whose accounts status is CLOSED in the Semester Schedule
+async function closedProblem(db, { date = '', term = '', course = '', batch = '' } = {}) {
+    const c = await financeControls();
+    if (c.lockBefore && date && String(date).slice(0, 10) < c.lockBefore) {
+        return `The books are closed before ${c.lockBefore.split('-').reverse().join('/')} (Global Settings FINANCE_LOCK_BEFORE_DATE).`;
+    }
+    if (term && course) {
+        const { rows } = await db.query(`SELECT 1 FROM academics.period_schedules WHERE upper(coalesce(accounts_status, 'OPEN')) = 'CLOSED'
+            AND lower(trim(period)) = lower(trim($1)) AND lower(trim(course)) = lower(trim($2))
+            AND (coalesce(batch, '') = '' OR lower(trim(batch)) = lower(trim($3))) LIMIT 1`, [term, course, batch || '']).catch(() => ({ rows: [] }));
+        if (rows.length) return `${term} of ${course} is closed for accounts (Semester Schedule, accounts status CLOSED).`;
+    }
+    return '';
+}
+// A credit (credit note, waiver, bursary, discount) above FINANCE_CREDIT_NOTE_LIMIT needs an administrator
+async function creditLimitProblem(session, amount) {
+    const limit = (await financeControls()).creditNoteLimit;
+    return limit && Math.abs(amount) > limit && !(await staffCan(session, 'finance.bigcredit'))
+        ? `A credit of more than KES ${limit.toLocaleString('en-US')} needs the right Give Credits Above the Limit (Global Settings FINANCE_CREDIT_NOTE_LIMIT).` : '';
 }
 const daysBefore = (iso, n) => { const d = new Date(iso + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() - n); return d.toISOString().slice(0, 10); };
 
@@ -306,7 +349,13 @@ async function linkAdmittedProspects(db) {
     if (rowCount) mirrorChanged(['payments']);
 }
 
+// REC-00001, REC-00002 ...; with Global Settings FINANCE_RECEIPT_NUMBER_YEARLY: REC/2026/00001, starting again each year
 async function nextReceiptNo(db) {
+    if ((await financeControls()).yearlyReceiptNo) {
+        const year = today().slice(0, 4);
+        const { rows: [{ n }] } = await db.query(`SELECT coalesce(max(substring(receipt_no FROM '^REC/' || $1 || '/([0-9]+)$')::int), 0) + 1 AS n FROM ${T('payments')}`, [year]);
+        return `REC/${year}/` + String(n).padStart(5, '0');
+    }
     const { rows: [{ n }] } = await db.query(`SELECT coalesce(max(substring(receipt_no FROM '^REC-([0-9]+)$')::int), 0) + 1 AS n FROM ${T('payments')}`);
     return 'REC-' + String(n).padStart(5, '0');
 }
@@ -330,8 +379,8 @@ async function recordPayment(session, body) {
     if (!isDate(paidOn)) throw problem('The payment date is not valid.');
     if (paidOn > today()) throw problem('The payment date cannot be in the future.');
     const controls = await financeControls();
-    if (controls.receiptBackdateDays && paidOn < daysBefore(today(), controls.receiptBackdateDays)) {
-        throw problem(`The payment date can be at most ${controls.receiptBackdateDays} day${controls.receiptBackdateDays === 1 ? '' : 's'} back (Global Settings FINANCE_RECEIPT_BACKDATE_DAYS).`);
+    if (controls.receiptBackdateDays && paidOn < daysBefore(today(), controls.receiptBackdateDays) && !(await staffCan(session, 'finance.backdate'))) {
+        throw problem(`The payment date can be at most ${controls.receiptBackdateDays} day${controls.receiptBackdateDays === 1 ? '' : 's'} back without the right Backdate Receipts Beyond the Limit (Global Settings FINANCE_RECEIPT_BACKDATE_DAYS).`);
     }
     if (controls.maxReceiptAmount && amount > controls.maxReceiptAmount) {
         throw problem(`One receipt can be at most KES ${controls.maxReceiptAmount.toLocaleString('en-US')} (Global Settings FINANCE_MAX_RECEIPT_AMOUNT).`);
@@ -362,6 +411,7 @@ async function recordPayment(session, body) {
     // Student Receipting or Prospect Receipting (an applicant who pays before admission)
     const prospect = body.payerType === 'prospect';
     if (prospect && !controls.prospectReceipting) throw problem('Prospect Receipting is switched off (Global Settings FINANCE_PROSPECT_RECEIPTING_ENABLED).');
+    if (prospect) await need(session, 'finance.prospect');
     let payer;
     if (prospect) {
         const a = await prospectOf(db, body.applicationId);
@@ -369,7 +419,15 @@ async function recordPayment(session, body) {
     } else {
         const student = await studentOf(db, body.studentId);
         payer = { id: student.id, admNo: student.adm_no, name: nameOf(student), type: 'student', applicationId: null };
+        // Global Settings FINANCE_OVERPAYMENT_ALLOWED NO: no more than the student owes (Cash Basis is not a fee payment)
+        if (!controls.overpayment && model !== 'CASH') {
+            const owed = Math.max(0, (await statement(db, student.id)).balance);
+            if (amount > owed) throw problem(`${nameOf(student)} owes KES ${owed.toLocaleString('en-US')}: a larger receipt is not allowed (Global Settings FINANCE_OVERPAYMENT_ALLOWED).`);
+        }
+        const closed = await closedProblem(db, { date: paidOn, term, course: student.admission_course, batch: student.group });
+        if (closed) throw problem(closed);
     }
+    if (prospect) { const closed = await closedProblem(db, { date: paidOn }); if (closed) throw problem(closed); }
 
     for (let attempt = 0; ; attempt++) {
         // The next receipt number; two payments at the same moment collide on the unique number, and the second tries again
@@ -422,6 +480,19 @@ async function paymentsRegister(query, session) {
 async function voidRow(session, table, id, reason) {
     reason = text(reason, 'The reason', { max: 300, required: true });
     if (reason.length < 3) throw problem('Give a reason for reversing it.');
+    const { rows: [row] } = await getPool().query(table === 'payments'
+        ? `SELECT p.paid_on::text AS date, p.term, s.admission_course AS course, s."group" AS batch, extract(epoch FROM now() - p.created_at) / 86400 AS age
+            FROM ${T('payments')} p LEFT JOIN ${T('students')} s ON s.id = p.student_id WHERE p.id = $1`
+        : `SELECT to_char(c.created_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD') AS date, c.term, s.admission_course AS course, s."group" AS batch, 0 AS age
+            FROM ${T('charges')} c LEFT JOIN ${T('students')} s ON s.id = c.student_id WHERE c.id = $1`, [id]);
+    if (row) {
+        const closed = await closedProblem(getPool(), row);
+        if (closed) throw problem(closed);
+        const days = (await financeControls()).reversalDays;
+        if (table === 'payments' && days && Number(row.age) > days && !(await staffCan(session, 'finance.oldreversal'))) {
+            throw problem(`A receipt can only be reversed within ${days} day${days === 1 ? '' : 's'} of being issued; it needs the right Reverse Old Receipts (Global Settings FINANCE_REVERSAL_DAYS).`);
+        }
+    }
     const { rowCount } = await getPool().query(`UPDATE ${T(table)} SET voided = true, void_reason = $2, voided_at = now(), voided_by = $3
         WHERE id = $1 AND NOT voided`, [id, reason, session.account.username]);
     if (!rowCount) throw problem('It was not found, or it was already reversed.', 404);
@@ -459,6 +530,9 @@ async function postNote(session, body) {
     if (reason.length < 3) throw problem('Say why this note is posted (the reason).');
     const when = String(body.date || '').trim();
     if (when && (!isDate(when) || when > today())) throw problem('The effective date is not valid (it cannot be in the future).');
+    if (type === 'credit') { const over = await creditLimitProblem(session, amount); if (over) throw problem(over); }
+    const closed = await closedProblem(db, { date: when || today(), term, course: student.admission_course, batch: student.group });
+    if (closed) throw problem(closed);
     const { rows } = await db.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, reason, created_by, created_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::date::timestamptz, now())) RETURNING id`,
         [newId('chg'), student.id, student.adm_no, term || null, fee.trim() + (sub ? ' - ' + sub : ''), type === 'credit' ? -amount : amount,
@@ -474,6 +548,11 @@ async function reverseInvoice(session, body) {
     if (reason.length < 3) throw problem('Give a reason for reversing it.');
     const { rows: [s] } = await getPool().query(`SELECT id FROM ${T('students')} WHERE upper(trim(adm_no)) = upper(trim($1)) LIMIT 1`, [m[1]]);
     if (!s) throw problem(`No student with AdmNo ${m[1]}.`, 404);
+    const { rows: [st] } = await getPool().query(`SELECT admission_course AS course, "group" AS batch FROM ${T('students')} WHERE id = $1`, [s.id]);
+    const { rows: [first] } = await getPool().query(`SELECT min(to_char(created_at AT TIME ZONE 'Africa/Nairobi', 'YYYY-MM-DD')) AS date FROM ${T('charges')}
+        WHERE student_id = $1 AND upper(coalesce(term, '')) = $2 AND amount > 0 AND NOT voided`, [s.id, 'SEMESTER ' + Number(m[2])]);
+    const closed = await closedProblem(getPool(), { date: first && first.date, term: 'SEMESTER ' + Number(m[2]), course: st && st.course, batch: st && st.batch });
+    if (closed) throw problem(closed);
     const { rows } = await getPool().query(`UPDATE ${T('charges')} SET voided = true, void_reason = $3, voided_at = now(), voided_by = $4
         WHERE student_id = $1 AND upper(coalesce(term, '')) = $2 AND amount > 0 AND NOT voided RETURNING amount::float8 AS amount`,
         [s.id, 'SEMESTER ' + Number(m[2]), reason, session.account.username]);
@@ -504,10 +583,13 @@ async function addCharge(session, body) {
     if (amount === 0) throw problem('The amount cannot be zero.');
     if (Math.abs(amount) > MAX_AMOUNT) throw problem('That amount is too large. Check it and try again.');
     // A waiver or bursary (a negative charge) is a decision for those who manage the fees
-    if (amount < 0) await need(session, 'finance.edit');
+    if (amount < 0) await need(session, 'finance.waiver');
     const student = await studentOf(getPool(), body.studentId);
     const description = text(body.description, 'The description', { required: true });
     const term = text(body.term, 'The semester', { max: 100 });
+    if (amount < 0) { const over = await creditLimitProblem(session, amount); if (over) throw problem(over); }
+    const closed = await closedProblem(getPool(), { date: today(), term, course: student.admission_course, batch: student.group });
+    if (closed) throw problem(closed);
     const { rows } = await getPool().query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by)
         VALUES ($1, $2, $3, $4, $5, $6, 'manual', $7) RETURNING id`,
         [newId('chg'), student.id, student.adm_no, term || null, description, amount, session.account.username]);
@@ -552,31 +634,64 @@ async function schoolOf(db, course) {
 }
 
 async function discountsFor(db, studentId) {
+    /* What Fee Setup offers this student, for staff to give one by one on Student Fee:
+       - Discount Amounts (a discount type for a school, course, batch / academic year, fee and semester);
+       - Discounts & Surcharges: discounts (early payment: until the cut-off date) and surcharges (late payment: after the
+         cut-off date, while the student still owes for that semester). Family discounts need brothers and sisters to be
+         linked, which the system does not do yet, so they are not offered.
+       A Fee Type marked not Discount Eligible gets no discount. A given discount is a waiver (a negative charge)
+       "Discount: <name> (<fee>)"; an applied surcharge is a charge "Surcharge: <name> (<fee>)". */
     const student = await studentOf(db, studentId);
-    const [{ rows: defs }, { rows: charges }, { rows: types }, info] = await Promise.all([
+    const [{ rows: defs }, { rows: setups }, { rows: charges }, { rows: payments }, { rows: types }, info] = await Promise.all([
         db.query(`SELECT id, discount_type AS "discountType", coalesce(course, '') AS course, coalesce(fee_type, '') AS "feeType", coalesce(period, '') AS period,
-                coalesce(school, '') AS school, calculated_as AS "calculatedAs", value::float8 AS value FROM ${T('discount_amounts')} ORDER BY discount_type`),
-        db.query(`SELECT term, description, amount::float8 AS amount FROM ${T('charges')} WHERE student_id = $1 AND NOT voided`, [student.id]),
+                coalesce(school, '') AS school, coalesce(batch, '') AS batch, calculated_as AS "calculatedAs", value::float8 AS value FROM ${T('discount_amounts')} ORDER BY discount_type`),
+        db.query(`SELECT id, coalesce(setup_type, kind, '') AS "setupType", upper(coalesce(kind, '')) AS kind, coalesce(name, '') AS name, coalesce(course, '') AS course,
+                coalesce(nullif(applies_to, 'ALL FEES'), fee_type, '') AS "feeType", coalesce(period, '') AS period, coalesce(batch, '') AS batch,
+                calculated_as AS "calculatedAs", coalesce(value, 0)::float8 AS value, cut_off_date::text AS "cutOff", from_child AS "fromChild"
+            FROM ${T('discounts_surcharges')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY name`),
+        db.query(`SELECT id, term, description, amount::float8 AS amount, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS "createdAt" FROM ${T('charges')} WHERE student_id = $1 AND NOT voided`, [student.id]),
+        db.query(`SELECT id, receipt_no AS "receiptNo", amount::float8 AS amount, paid_on::text AS "paidOn", allocation, coalesce(receipting_model, 'ACCRUAL') AS model
+            FROM ${T('payments')} WHERE student_id = $1 AND NOT voided`, [student.id]),
         db.query(`SELECT lower(trim(fee_name)) AS name, upper(coalesce(discount_eligible, '')) AS eligible FROM ${T('fee_types')}`),
         schoolOf(db, student.admission_course)
     ]);
     const same = (a, b) => String(a || '').trim().replace(/\s+/g, ' ').toLowerCase() === String(b || '').trim().replace(/\s+/g, ' ').toLowerCase();
     const noDiscount = new Set(types.filter(t => t.eligible.startsWith('N')).map(t => t.name));
+    const now = today();
+    // what is still owed in each semester (the allocation of the receipts: oldest fees first, or as shared by hand)
+    const owedIn = new Map();
+    for (const f of allocate({ charges, payments }).fees) owedIn.set(String(f.term || '').toLowerCase(), round2((owedIn.get(String(f.term || '').toLowerCase()) || 0) + f.balance));
+    const fits = d => (!d.course || same(d.course, student.admission_course)) && (!d.batch || same(d.batch, student.group));
+    const baseOf = (term, feeType, forDiscount) => round2(charges.filter(c => c.amount > 0 && same(c.term, term) && (!forDiscount || !noDiscount.has(String(c.description).trim().toLowerCase()))
+        && (!feeType || same(c.description, feeType))).reduce((s, c) => s + c.amount, 0));
+    const termsOf = period => period ? [period] : [...new Set(charges.filter(c => c.amount > 0).map(c => c.term || ''))];
     const out = [];
+    const offer = (key, kind, name, feeType, term, calculatedAs, value, base, note) => {
+        const amount = Math.min(kind === 'discount' ? base : Infinity, round2(calculatedAs === 'PERCENT' ? base * value / 100 : value));
+        if (!(amount > 0)) return;
+        const description = `${kind === 'discount' ? 'Discount' : 'Surcharge'}: ${name} (${feeType || 'all fees'})`;
+        out.push({ id: key + '|' + term, kind, discountType: name, feeType, term, calculatedAs, value, base, amount, description, note: note || '',
+            given: charges.some(c => (kind === 'discount' ? c.amount < 0 : c.amount > 0) && same(c.term, term) && same(c.description, description)) });
+    };
     for (const d of defs) {
-        if (d.course && !same(d.course, student.admission_course)) continue;
-        if (d.school && info.school && !same(d.school, info.school)) continue;
+        if (!fits(d) || (d.school && info.school && !same(d.school, info.school))) continue;
         if (d.feeType && noDiscount.has(d.feeType.trim().toLowerCase())) continue;
-        const terms = d.period ? [d.period] : [...new Set(charges.map(c => c.term || ''))];
-        for (const term of terms) {
-            const base = round2(charges.filter(c => c.amount > 0 && same(c.term, term) && !noDiscount.has(String(c.description).trim().toLowerCase())
-                && (!d.feeType || same(c.description, d.feeType))).reduce((s, c) => s + c.amount, 0));
-            if (base <= 0) continue;
-            const amount = Math.min(base, round2(d.calculatedAs === 'PERCENT' ? base * d.value / 100 : d.value));
-            if (amount <= 0) continue;
-            const description = `Discount: ${d.discountType} (${d.feeType || 'all fees'})`;
-            out.push({ id: d.id + '|' + term, discountType: d.discountType, feeType: d.feeType, term, calculatedAs: d.calculatedAs, value: d.value, base, amount, description,
-                given: charges.some(c => c.amount < 0 && same(c.term, term) && same(c.description, description)) });
+        for (const term of termsOf(d.period)) {
+            const base = baseOf(term, d.feeType, true);
+            if (base > 0) offer(d.id, 'discount', d.discountType, d.feeType, term, d.calculatedAs, d.value, base);
+        }
+    }
+    for (const d of setups) {
+        if (!fits(d) || d.fromChild || /family/i.test(d.setupType)) continue;
+        const surcharge = d.kind === 'SURCHARGE' || /surcharge/i.test(d.setupType);
+        if (!surcharge && d.feeType && noDiscount.has(d.feeType.trim().toLowerCase())) continue;
+        // early payment discount: until the cut-off date; late payment surcharge: after it
+        if (d.cutOff && (surcharge ? now <= d.cutOff : now > d.cutOff)) continue;
+        for (const term of termsOf(d.period)) {
+            if (surcharge && !((owedIn.get(String(term).toLowerCase()) || 0) > 0)) continue;   // nothing owed: no surcharge
+            const base = baseOf(term, d.feeType, !surcharge);
+            if (base > 0) offer(d.id, surcharge ? 'surcharge' : 'discount', d.name || d.setupType, d.feeType, term, d.calculatedAs, d.value, base,
+                d.cutOff ? (surcharge ? 'after ' : 'until ') + d.cutOff.split('-').reverse().join('/') : '');
         }
     }
     return out;
@@ -798,10 +913,40 @@ async function postFees(session, body) {
                     AND upper(coalesce(ft.optional_fee, 'N')) NOT LIKE 'Y%'                 -- an optional fee is added by hand
                     AND NOT (upper(coalesce(ft.charge_once, 'N')) LIKE 'Y%' AND EXISTS (    -- charged once: not again in another semester
                         SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided
-                            AND lower(c.description) = lower(f.item) AND lower(coalesce(c.term, '')) <> lower(f.term)))))
+                            AND lower(c.description) = lower(f.item) AND lower(coalesce(c.term, '')) <> lower(f.term)))
+                    -- Fee Setup > Fee Types "Charge Once Every Year": not again in another semester of the same year (YEAR n = SEMESTER 3n-2..3n)
+                    AND NOT (upper(coalesce(ft.charge_once_year, 'N')) LIKE 'Y%' AND EXISTS (
+                        SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided AND lower(c.description) = lower(f.item)
+                            AND lower(coalesce(c.term, '')) <> lower(f.term)
+                            AND ceil(coalesce(substring(c.term FROM '[0-9]+')::int, 0) / 3.0) = ceil(coalesce(substring(f.term FROM '[0-9]+')::int, 0) / 3.0)))
+                    -- "Continuing Students Only": not for a new student (one not yet billed by the fee structure in another semester)
+                    AND NOT (upper(coalesce(ft.continuing_only, 'N')) LIKE 'Y%' AND NOT EXISTS (
+                        SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided AND c.source = 'structure'
+                            AND lower(coalesce(c.term, '')) <> lower(f.term)))))
             ON CONFLICT DO NOTHING
             RETURNING student_id, adm_no, description, amount::float8 AS amount`,
             [term, course, session.account.username, text(body.batch, 'The batch', { max: 200 }), text(body.studentId, 'The student', { max: 100 })]);
+        /* Fee Setup > Lists with a List charge: their members are billed it too ("<title> (list)", source list), by its Charge
+           Type: ONCE (once ever), EVERY TERM (each semester), EVERY YEAR (once in each YEAR n); only while the list is published
+           and not expired, and only for its period when it has one */
+        const { rows: listRows } = await client.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by)
+            SELECT DISTINCT ON (s.id, l.id) 'chg-' || gen_random_uuid()::text, s.id, s.adm_no, $1, trim(l.title) || ' (list)', l.charge, 'list', $3
+            FROM ${T('list_members')} m JOIN ${T('student_lists')} l ON l.id = m.list_id JOIN ${T('students')} s ON s.id = m.student_id
+            WHERE coalesce(l.charge, 0) > 0 AND coalesce(s.active_student, 'yes') <> 'no'
+              AND ($2 = '' OR lower(s.admission_course) = lower($2)) AND ($4 = '' OR lower(trim(s."group")) = lower(trim($4))) AND ($5 = '' OR s.id = $5)
+              AND (coalesce(trim(l.period), '') = '' OR lower(trim(l.period)) = lower($1))
+              AND (l.publish_date IS NULL OR l.publish_date <= (now() AT TIME ZONE 'Africa/Nairobi')::date)
+              AND (l.expiry_date IS NULL OR l.expiry_date >= (now() AT TIME ZONE 'Africa/Nairobi')::date)
+              AND NOT EXISTS (SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided AND c.source = 'list'
+                  AND lower(c.description) = lower(trim(l.title) || ' (list)')
+                  AND (upper(coalesce(l.charge_type, 'ONCE')) NOT IN ('EVERY TERM', 'EVERY YEAR')
+                       OR (upper(l.charge_type) = 'EVERY TERM' AND lower(coalesce(c.term, '')) = lower($1))
+                       OR (upper(l.charge_type) = 'EVERY YEAR' AND ceil(coalesce(substring(c.term FROM '[0-9]+')::int, 0) / 3.0)
+                            = ceil(coalesce(substring($1 FROM '[0-9]+')::int, 0) / 3.0))))
+            ORDER BY s.id, l.id
+            RETURNING student_id, adm_no, description, amount::float8 AS amount`,
+            [term, course, session.account.username, text(body.batch, 'The batch', { max: 200 }), text(body.studentId, 'The student', { max: 100 })]);
+        rows.push(...listRows);
         await client.query(body.preview ? 'ROLLBACK' : 'COMMIT');
         return {
             // (the preview lists who would be billed what)
