@@ -40,7 +40,7 @@ async function feePosition(student, term) {
     const needed = Math.max(0, Math.ceil(fees * required / 100 - paid));
     return percent >= required ? null : { feeBlocked: true, feeRequired: required, feePaidPercent: percent, feePaid: paid, feeTotal: fees, feeNeeded: needed };
 }
-const feeReason = f => `You have paid ${f.feePaidPercent}% of your fees. At least ${f.feeRequired}% must be paid before you can see your course units and register.`;
+const feeReason = f => `You have paid ${f.feePaidPercent}% of your fees. At least ${f.feeRequired}% must be paid before you can complete your registration.`;
 
 /* The same rule for staff (owner, 2026-11-27: "one can not be added to a course if he or she has not paid the required fee
    percentage"): a NEW unit registration made in Manage Units (one by one, ticked list or Excel upload) is refused while the
@@ -111,10 +111,6 @@ export async function registrationState(studentId) {
         termLabel = `${now.period} (${day(now.startDate).split('-').reverse().join('/')} to ${day(now.endDate).split('-').reverse().join('/')})`;
     }
 
-    // Registration is open, but too little of the fees is paid: no units, no registering (the proforma still shows the fees)
-    const fee = await feePosition(student, term);
-    if (fee) return { ...base, open: false, reason: feeReason(fee), ...fee, term, termLabel, batch, units: [] };
-
     const offers = await getAllRecords('unit_offers');
     const offered = offers.filter(o => same(o.term, term) && (!o.course || o.course === student.admissionCourse)
         && (!o.batch || same(o.batch, batch)) && (!o.groupCategory || same(o.groupCategory, student.studySession)));
@@ -122,6 +118,10 @@ export async function registrationState(studentId) {
     // The day registration for this period closes (the semester's end, or the short course's end)
     const closesOn = short ? day(student.courseEndDate || '') : day((await getAllRecords('period_schedules')).find(p => p.course === student.admissionCourse
         && p.period === term && (!p.batch || p.batch === student.group) && day(p.startDate) <= today && today <= day(p.endDate))?.endDate || '');
+    /* Registration is open, but too little of the fees is paid (owner, 2026-12-02): the student may see the units and choose
+       them (canChoose), but not complete the registration (open false: registerOnline refuses) until enough is paid */
+    const fee = await feePosition(student, term);
+    if (fee) return { ...base, open: false, canChoose: true, reason: feeReason(fee), ...fee, term, termLabel, batch, units: list, closesOn };
     return { ...base, open: true, term, termLabel, batch, units: list, closesOn };
 }
 

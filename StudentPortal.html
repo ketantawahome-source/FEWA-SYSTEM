@@ -406,10 +406,12 @@
                 <div class="reg-box">
                 <div class="reg-head">
                     <div class="portal-title">Course Registration</div>
-                    <div class="reg-period">Registration Semester: <b>${st.open ? escapeHtml(st.termLabel) : 'closed'}</b>${st.open && st.closesOn ? `<br><small>Registration closes on ${longDate(st.closesOn)}</small>` : ''}</div>
+                    <div class="reg-period">Registration Semester: <b>${st.open || st.canChoose ? escapeHtml(st.termLabel) : 'closed'}</b>${(st.open || st.canChoose) && st.closesOn ? `<br><small>Registration closes on ${longDate(st.closesOn)}</small>` : ''}</div>
                 </div>
                 ${st.open ? `<p class="reg-help">Click <b>Get Units to Register</b> to see the units of your course. Tick your units and click
                     <b>Add Selected Units to the Basket</b>, check them, then click <b>Complete Registration</b>. <b>View Proforma Invoice</b> shows the fees of this semester.</p>`
+                    : st.canChoose ? `<p class="reg-help">Click <b>Get Units to Register</b>, tick your units and click <b>Add Selected Units to the Basket</b>.</p>
+                        <p class="reg-closed">${registrationClosedText()}</p>`
                     : st.feeBlocked ? `<p class="reg-closed">${registrationClosedText()}</p>`
                     : `<p class="reg-closed">${escapeHtml(st.reason || 'Registration is closed.')}</p>`}
                 <div class="reg-bar">
@@ -427,13 +429,13 @@
                         <tbody>${available.length ? available.map(u => `<tr>
                             <td class="reg-tick">${u.registered ? '<span class="reg-done" title="Registered">&#10003;</span>'
                                 : regBasket.includes(u.code) ? '<span class="reg-in" title="In the basket">&#128722;</span>'
-                                : st.open ? `<input type="checkbox" class="reg-choose" value="${escapeHtml(u.code)}" aria-label="Choose ${escapeHtml(u.code)}">` : ''}</td>
+                                : st.open || st.canChoose ? `<input type="checkbox" class="reg-choose" value="${escapeHtml(u.code)}" aria-label="Choose ${escapeHtml(u.code)}">` : ''}</td>
                             <td>${escapeHtml(u.code)}</td><td>${escapeHtml(u.title)}</td><td>${escapeHtml(u.creditHours)}</td>
                             <td>${escapeHtml(stage(u))}</td><td>${escapeHtml(sem(u))}</td>
                             <td>${escapeHtml(u.category)}${u.registered ? ' <small class="reg-done">(registered)</small>' : ''}</td></tr>`).join('')
                             : `<tr class="empty-row"><td colspan="7">No ${regCategory() ? escapeHtml(regCategory().toLowerCase()) : 'units'} are set up for your course yet. The college office sets up the course units.</td></tr>`}</tbody>
                     </table></div>
-                    ${st.open ? '<div class="reg-actions-row"><button type="button" class="btn-secondary" onclick="regAddToBasket()">Add Selected Units to the Basket</button></div>' : ''}` : ''}
+                    ${st.open || st.canChoose ? '<div class="reg-actions-row"><button type="button" class="btn-secondary" onclick="regAddToBasket()">Add Selected Units to the Basket</button></div>' : ''}` : ''}
                 <div class="reg-subtitle">Basket Unit List</div>
                 <div class="table-wrap"><table class="data-table reg-table">
                     <thead><tr><th>Course</th><th>Unit</th><th>Unit Name</th><th>Stage</th><th>Semester</th><th>Action</th></tr></thead>
@@ -447,7 +449,7 @@
                     <p class="reg-registered">${registered.map(u => `<span>${escapeHtml(u.code)} - ${escapeHtml(u.title)}</span>`).join('')}</p>` : ''}
                 <div class="reg-buttons">
                     <button type="button" class="reg-btn info" onclick="regViewProforma()" ${st.open || (st.feeBlocked && st.term) ? '' : 'disabled'}>View Proforma Invoice</button>
-                    <button type="button" class="reg-btn main" onclick="regComplete()" ${st.open && regBasket.length ? '' : 'disabled'}>Complete Registration</button>
+                    <button type="button" class="reg-btn main" onclick="regComplete()" ${(st.open || st.canChoose) && regBasket.length ? '' : 'disabled'}${st.canChoose ? ' title="Pay the required fees first"' : ''}>Complete Registration</button>
                     <button type="button" class="reg-btn info" onclick="regPrintStatement()">Print Course Statement</button>
                 </div>
                 ${regProforma ? `<div class="reg-subtitle">Proforma Invoice - ${escapeHtml(st.termLabel || '')}</div>
@@ -487,8 +489,9 @@
             if (st.open) return '';
             // Too little of the fees paid (Global Settings COURSE_REGISTRATION_FEE_PERCENT)
             const fee = st.feeBlocked ? `You have paid <b>${st.feePaidPercent}%</b> of your fees (${money(st.feePaid)} of ${money(st.feeTotal)}).
-                At least <b>${st.feeRequired}%</b> must be paid before you can see your course units and register.
-                <br>Please pay at least <b>${money(st.feeNeeded)}</b> more, then open Course Registration again.` +
+                At least <b>${st.feeRequired}%</b> must be paid before you can complete your registration.` +
+                (st.canChoose ? ' You can already choose your units and put them in the basket.' : '') +
+                `<br>Please pay at least <b>${money(st.feeNeeded)}</b> more, then complete the registration.` +
                 (st.term ? ' <b>View Proforma Invoice</b> shows the fees of this semester.' : '') : '';
             if (fee && !st.courseEnded && !st.deadlineElapsed && !st.opensOn) return fee;
             return (fee ? fee + '<br><br>' : '') + (st.courseEnded ? `Note that your course ended on <b>${longDate(st.courseEnded)}</b>. Registration is closed.`
@@ -540,11 +543,11 @@
             const st = regState || {};
             const units = (st.units || []).filter(u => !regCategory() || u.category === regCategory());
             const notes = [registrationClosedText(),
-                units.length || st.feeBlocked ? '' : `No ${regCategory() ? escapeHtml(regCategory().toLowerCase()) : 'units'} are set up for your course <b>${escapeHtml(st.course || student.admissionCourse || '')}</b> yet. The college office sets up the course units.`]
+                units.length || (st.feeBlocked && !st.canChoose) ? '' : `No ${regCategory() ? escapeHtml(regCategory().toLowerCase()) : 'units'} are set up for your course <b>${escapeHtml(st.course || student.admissionCourse || '')}</b> yet. The college office sets up the course units.`]
                 .filter(Boolean);
             if (notes.length) portalNotice('REQUIRED', notes.join('<br><br>'));
-            // While too little of the fees is paid, the units are not shown
-            regShown = !st.feeBlocked;
+            // While too little of the fees is paid the units are still shown, to choose (canChoose); not when registration is closed
+            regShown = !st.feeBlocked || !!st.canChoose;
             renderRegistration();
             const first = document.querySelector('.reg-table');
             if (first) first.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -563,6 +566,8 @@
         async function regComplete() {
             if (!regBasket.length) return;
             const st = regState;
+            // units chosen, but too little of the fees paid: the basket is kept, the registration waits for the payment
+            if (!st.open && st.canChoose) return portalNotice('REQUIRED', registrationClosedText() + '<br><br>Your basket is kept on this page until then.');
             if (!await fewaConfirm(`Register these ${regBasket.length} unit${regBasket.length === 1 ? '' : 's'} for ${st.termLabel}?\n\n` +
                 regBasket.join(', '), { yes: 'Yes, register', danger: false })) return;
             try {
