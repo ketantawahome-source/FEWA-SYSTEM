@@ -1198,7 +1198,9 @@ function showRefreshBar(refresh) {
     const kind = fewaSession && fewaSession.kind;
     const minutes = Number(fewaSession && fewaSession.idleLogoutMinutes);
     if ((kind !== 'staff' && kind !== 'student') || !(minutes > 0)) return;
-    const LIMIT = minutes * 60000, WARN = 60000, KEY = 'fewaIdleSince:' + kind;
+    // One "last activity" for the whole browser (owner, 2026-12-02): a staff member and a student logged in side by side
+    // (e.g. the owner checking the Student Portal) both stay logged in while either tab is being used
+    const LIMIT = minutes * 60000, WARN = 60000, KEY = 'fewaIdleSince';
     let local = Date.now(), lastStored = 0, warning = null;
     const store = () => {
         local = Date.now();
