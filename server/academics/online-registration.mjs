@@ -17,6 +17,7 @@ import { pool } from '../core/connection.mjs';
 import { T } from '../core/database.mjs';
 import { structureForStudents } from '../finance/fee-reports.mjs';
 import { randomBytes } from 'node:crypto';
+import { STORE_TABLES } from '../sync/mirror.mjs';
 
 /* ---------- Fee needed before Course Registration (Global Settings COURSE_REGISTRATION_FEE_PERCENT; owner, 2026-11-27) ----------
    With a percentage above 0, a student sees their course units and registers only after paying at least that share of
@@ -121,8 +122,9 @@ export async function registrationState(studentId) {
     /* Registration is open, but too little of the fees is paid (owner, 2026-12-02): the student may see the units and choose
        them (canChoose), but not complete the registration (open false: registerOnline refuses) until enough is paid */
     const fee = await feePosition(student, term);
-    if (fee) return { ...base, open: false, canChoose: true, reason: feeReason(fee), ...fee, term, termLabel, batch, units: list, closesOn };
-    return { ...base, open: true, term, termLabel, batch, units: list, closesOn };
+    const basket = basketOf(student, term, list);
+    if (fee) return { ...base, open: false, canChoose: true, reason: feeReason(fee), ...fee, term, termLabel, batch, units: list, closesOn, basket };
+    return { ...base, open: true, term, termLabel, batch, units: list, closesOn, basket };
 }
 
 // The units of the student's course (Manage Units > Course units, for their batch / year or every one), plus any unit
@@ -142,6 +144,26 @@ async function courseUnits(student, term, batch, offered) {
     });
     return list.sort((a, b) => (Number(a.yearOfStudy) || 0) - (Number(b.yearOfStudy) || 0) || (Number(a.semester) || 0) - (Number(b.semester) || 0)
         || String(a.code).localeCompare(String(b.code), undefined, { numeric: true }));
+}
+
+/* The basket (owner, 2026-12-02: units added were lost when the page reloaded): kept in the database on the student's record
+   (regBasket { term, units }), for the period it was filled in; units since registered or no longer of the course drop out.
+   Saved by PUT /api/my-registration { basket: [...] } while the student may choose units; emptied when they register. */
+function basketOf(student, term, list) {
+    const b = student.regBasket;
+    if (!b || !Array.isArray(b.units) || !same(b.term, term)) return [];
+    return b.units.filter(code => list.some(u => same(u.code, code) && !u.registered));
+}
+export async function saveBasket(studentId, body) {
+    const state = await registrationState(studentId);
+    if (!state.open && !state.canChoose) throw problem(state.reason || 'Registration is closed.');
+    const wanted = [...new Set((Array.isArray(body && body.basket) ? body.basket : []).map(c => String(c || '').trim().toUpperCase()).filter(Boolean))].slice(0, 30);
+    const units = wanted.filter(code => state.units.some(u => same(u.code, code) && !u.registered));
+    const student = await getRecord('students', studentId);
+    if (!student) throw problem('Your student record was not found. Please log in again.', 403);
+    await putRecord('students', studentId, { ...student, regBasket: { term: state.term, units, savedAt: new Date().toISOString() } });
+    mirrorChanged(STORE_TABLES.students);
+    return { basket: units };
 }
 
 // Registers the chosen units (each only once, and only units on offer to the student now)
@@ -176,5 +198,8 @@ export async function registerOnline(studentId, body) {
         added.push(unit.code);
     }
     if (added.length) mirrorChanged(offersAdded ? ['unit_offers', 'unit_registrations'] : ['unit_registrations']);
+    // the basket is done with
+    const after = await getRecord('students', studentId);
+    if (after && after.regBasket) { const { regBasket, ...rest } = after; await putRecord('students', studentId, { ...rest, regBasket: null }); mirrorChanged(STORE_TABLES.students); }
     return { result: 'ok', added, state: await registrationState(studentId) };
 }

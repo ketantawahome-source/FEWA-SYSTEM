@@ -557,12 +557,18 @@
             const chosen = [...document.querySelectorAll('.reg-choose:checked')].map(b => b.value);
             if (!chosen.length) return portalNotice('REQUIRED', 'Tick the units you want to register first, then click <b>Add</b>.');
             regBasket = [...new Set([...regBasket, ...chosen])];
+            keepBasket();
             renderRegistration();
             showToast(`${chosen.length} unit${chosen.length === 1 ? '' : 's'} added to the basket.`);
         }
         function regRemove(code) {
             regBasket = regBasket.filter(c => c !== code);
+            keepBasket();
             renderRegistration();
+        }
+        // The basket is kept in the database (it stays after a reload or logging out, until the registration is completed)
+        function keepBasket() {
+            api('PUT', '/my-registration', { basket: regBasket }).catch(err => showToast('The basket could not be kept: ' + err.message, 'warning'));
         }
         async function regComplete() {
             if (!regBasket.length) return;
@@ -848,6 +854,7 @@
             myCourse = ((courseSetting && courseSetting.items) || []).find(c => (c.labelSuffix ? `${c.name} (${c.labelSuffix})` : c.name) === student.admissionCourse) || null;
                 feeStatement = await api('GET', '/finance/my-statement').catch(() => null);
                 regState = await api('GET', '/my-registration').catch(err => ({ open: false, reason: err.message }));
+                if (regState && Array.isArray(regState.basket)) regBasket = regState.basket;   // the basket kept in the database
                 feePayDetails = settings.find(s => s.key === 'paymentDetails') || {};
                 feePayMethods = await api('GET', '/finance/my-pay-details').catch(() => []);
                 render();

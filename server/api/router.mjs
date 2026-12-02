@@ -13,7 +13,7 @@ import { deleteUnusedFiles, storeNewFiles } from '../files/stored-files.mjs';
 import { DEFAULT_CONTROLS, globalControls, handleGlobal, handleSchoolSettings } from '../global-settings/global-settings.mjs';
 import { RIGHTS_TO_READ, accountsForSession, completeResetOnServer, forbidden, hidePasswords, keepPasswords, keepStudentLogin, requestPasswordReset, resetRequestAllowed, rightsToWrite, sendNewAdminEmail, sendStaffPasswordLink, sendStudentLoginEmail, staffCan, staffMayOpenFile, studentFileIds, verifyResetCodeOnServer } from '../messaging/email.mjs';
 import { setStudentPasswordOnServer } from '../messaging/whatsapp.mjs';
-import { registerOnline, registrationState, staffRegistrationFeeProblem } from '../academics/online-registration.mjs';
+import { registerOnline, registrationState, staffRegistrationFeeProblem, saveBasket } from '../academics/online-registration.mjs';
 import { attendanceBackDays, attendanceDayProblem } from '../rollcall/attendance-rules.mjs';
 import { STORES, deleteRecord, getAllRecords, getRecord, putRecord, replaceRecords, selectRecords } from '../stores/stores.mjs';
 import { STORE_TABLES, mirrorChanged, mirrorState, valueTables } from '../sync/mirror.mjs';
@@ -97,6 +97,7 @@ export async function handleApi(req, res, parts) {
         if (!session || session.kind !== 'student') throw forbidden();
         if (method === 'GET') return send(res, 200, await registrationState(session.studentId));
         if (method === 'POST') return send(res, 200, await registerOnline(session.studentId, await readBody(req, SMALL_BODY_BYTES) || {}));
+        if (method === 'PUT') return send(res, 200, await saveBasket(session.studentId, await readBody(req, SMALL_BODY_BYTES) || {}));
     }
     if (area === 'student-password' && method === 'POST') {
         if (!staff && session.kind !== 'student') throw forbidden();
