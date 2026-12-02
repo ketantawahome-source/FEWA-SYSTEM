@@ -997,10 +997,15 @@ async function postFees(session, body) {
             RETURNING student_id, adm_no, description, amount::float8 AS amount`,
             [term, course, session.account.username, text(body.batch, 'The batch', { max: 200 }), text(body.studentId, 'The student', { max: 100 })]);
         rows.push(...listRows);
+        // names and courses for the lines (the posting report PDF after billing, owner 2026-12-02)
+        const ids = [...new Set(rows.map(r => r.student_id))];
+        const names = new Map(ids.length ? (await client.query(`SELECT id, concat_ws(' ', first_name, middle_name, last_name) AS name, admission_course AS course
+            FROM ${T('students')} WHERE id = ANY($1::text[])`, [ids])).rows.map(s => [s.id, s]) : []);
         await client.query(body.preview ? 'ROLLBACK' : 'COMMIT');
         return {
-            // (the preview lists who would be billed what)
-            lines: body.preview ? rows.slice(0, 500).map(r => ({ admNo: r.adm_no, fee: r.description, amount: round2(r.amount) })) : undefined,
+            // who is (or would be) billed what: the preview list and the posting report
+            lines: rows.slice(0, body.preview ? 500 : 20000).map(r => ({ admNo: r.adm_no, name: (names.get(r.student_id) || {}).name || '',
+                course: (names.get(r.student_id) || {}).course || '', fee: r.description, amount: round2(r.amount) })),
             preview: !!body.preview, charges: rows.length, students: new Set(rows.map(r => r.student_id)).size,
             total: round2(rows.reduce((sum, r) => sum + r.amount, 0))
         };

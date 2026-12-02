@@ -6885,3 +6885,9 @@ tr.stamp-old td { color: #9a8fae; }
 /* Student Fee: the family of the student (brothers and sisters) */
 .fin-family { flex-basis: 100%; font-size: .85rem; color: var(--fewa-ink); border-top: 1px dashed var(--fewa-gold-light); padding-top: 8px; }
 .fin-family small { color: var(--fewa-muted); }
+
+/* Payments > Structure: what was saved, with View fee structure (owner, 2026-12-02) */
+.fin-saved-box { background: #e8f5e9; border: 1px solid #b9dfc0; border-left: 6px solid #1e9e4a; border-radius: 6px; padding: 14px 18px; margin: 0 0 16px; color: #1b4d2b; }
+.fin-saved-box p { margin: 0 0 10px; font-size: 15px; }
+.fin-saved-view { background: #fff; border: 1px solid #c9d6cc; border-radius: 20px; padding: 6px 16px; font-weight: 700; color: #1b2a20; cursor: pointer; }
+.fin-saved-view:hover { background: #f3faf4; }

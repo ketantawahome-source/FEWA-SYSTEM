@@ -107,6 +107,7 @@
             const payments = document.querySelector('#sidebar [data-open="finance"]');
             if (payments && typeof switchTab === 'function') switchTab('financeTab', payments);
         }
+        if (tab && tab !== state.tab) state.gridSaved = '';   // the "Fee structure saved" box is for the save just made
         state.tab = tab || state.tab;
         const mine = ++state.token; // a slow answer for a tab already left is dropped
         frame();
@@ -1083,7 +1084,10 @@
         const g = state.grid, years = Math.max(1, Math.ceil(state.terms.length / 3));
         const short = g && state.shortCourses && state.shortCourses.has(g.course);
         const sc = state.gridScope || {};
-        return `<div class="fin-rc-title">Fee structure per course</div>
+        // after a save (owner, 2026-12-02): a green box saying what was saved, with View fee structure (PDF)
+        const saved = state.gridSaved ? `<div class="fin-saved-box" role="status"><p>${esc(state.gridSaved)}</p>
+            <button type="button" class="fin-saved-view" data-act="grid-view">&#128196; View fee structure</button></div>` : '';
+        return `${saved}<div class="fin-rc-title">Fee structure per course</div>
             <p class="fin-info">Choose the course, year and batch, type the amount of each fee per period, then Save Fee Structure. An empty box means that fee is not charged in that period.
                 Leave Batch, Group and Cohort empty for amounts that apply to everyone; a batch, group or cohort amount takes the place of the general one for those students.</p>
             <p class="fin-links">Fee types and voteheads are set up under <button type="button" class="fin-link" data-act="go-fee-setup">Fee Setups</button>.
@@ -1186,7 +1190,8 @@
         }
     }
 
-    async function loadGrid() {
+    async function loadGrid(keepSaved) {
+        if (!keepSaved) state.gridSaved = '';
         const form = document.getElementById('finGridForm');
         const course = form.elements.course.value;
         if (!course) { state.grid = null; return show('fees'); }
@@ -1216,9 +1221,36 @@
             (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.map(v => { const [c, y] = v.split('|'); return isShort(c) ? c : 'YEAR ' + y + ' - ' + c; }).join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Fees already posted to students stay as they are.')) return;
         try {
             const r = await call('PUT', '/fee-grid', { course: g.course, year: state.gridYear, short: g.terms.length === 1, rows, replicateFor, ...sc });
-            showToast(`Fee structure saved: ${r.added} added, ${r.changed} changed, ${r.removed} taken off${r.classes ? `, ${r.classes} income class(es)` : ''}.`);
-            loadGrid();
+            const short = g.terms.length === 1;
+            const periods = short ? 'the whole course (short course)' : 'period' + (g.terms.length === 1 ? ' 1' : 's ' + g.terms.map((t, i) => i + 1).join(', ').replace(/, (\d+)$/, ' and $1'));
+            const who = [sc.batch && (isYear(sc.batch) ? 'academic year ' : 'batch ') + sc.batch, sc.studentType && 'group ' + sc.studentType,
+                sc.cohort && 'cohort ' + sc.cohort, sc.cohortFilter && sc.cohortFilter.toLowerCase()].filter(Boolean).join(', ') || 'everyone';
+            state.gridSaved = `Fee structure saved: ${filled} fee${filled === 1 ? '' : 's'} with an amount for ${short ? g.course : 'YEAR ' + state.gridYear + ' - ' + g.course}, ${who}, ${periods}.` +
+                (replicateFor.length ? ` Also saved for ${replicateFor.length} other class${replicateFor.length === 1 ? '' : 'es'}.` : '') +
+                (r.removed ? ` ${r.removed} amount${r.removed === 1 ? '' : 's'} taken off.` : '');
+            await loadGrid(true);
+            const box = document.querySelector('.fin-saved-box');
+            if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });
         } catch (err) { fail(err); }
+    }
+
+    /* View fee structure: the course's fee structure as shown (year, batch / group / cohort) in a PDF pop-up */
+    function gridPdf() {
+        const g = state.grid;
+        if (!g) return showToast('Choose the course first.', 'warning');
+        const sc = state.gridScope || {}, short = g.terms.length === 1;
+        const lines = g.fees.map(f => [f.name, ...g.terms.map(t => g.amounts[f.name] && g.amounts[f.name][t] != null && g.amounts[f.name][t] !== '' ? Number(g.amounts[f.name][t]) : null)])
+            .filter(r => r.slice(1).some(v => v != null));
+        if (!lines.length) return showToast('This fee structure has no amounts yet.', 'warning');
+        const money = v => v == null ? '' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const sums = g.terms.map((t, i) => lines.reduce((s, r) => s + (r[i + 1] || 0), 0));
+        const head = ['Fee', ...g.terms.map((t, i) => short ? 'Whole course (KES)' : `Period ${i + 1} - ${t} (KES)`), ...(short ? [] : ['Total (KES)'])];
+        const body = lines.map(r => [r[0], ...r.slice(1).map(money), ...(short ? [] : [money(r.slice(1).reduce((s, v) => s + (v || 0), 0))])]);
+        const foot = ['Total', ...sums.map(money), ...(short ? [] : [money(sums.reduce((s, v) => s + v, 0))])];
+        const subtitle = [`Course: ${g.course}`, short ? 'Whole course (short course)' : `YEAR ${state.gridYear}`,
+            sc.batch ? (isYear(sc.batch) ? 'Academic Year: ' : 'Batch: ') + sc.batch : 'All batches', sc.studentType ? 'Group: ' + sc.studentType : '',
+            sc.cohort ? 'Cohort: ' + sc.cohort : '', sc.cohortFilter ? sc.cohortFilter : ''].filter(Boolean).join('   |   ');
+        pdfOut('Fee Structure', [{ head, body, foot }], subtitle);
     }
 
     /* Upload fee structures from Excel: one fee per row (course, fee, period, amount) */
@@ -1379,8 +1411,40 @@
             if (!await fewaConfirm(`Post ${p.charges} fee${p.charges === 1 ? '' : 's'} (${kes(p.total)}) to ${p.students} student${p.students === 1 ? '' : 's'} for ${body.term}?\n\nA fee is never billed twice to the same student in the same period.`)) return;
             const r = await call('POST', '/post-fees', body);
             showToast(`${r.charges} fee${r.charges === 1 ? '' : 's'} posted to ${r.students} student${r.students === 1 ? '' : 's'} (${kes(r.total)}).`);
-            out.innerHTML = `<p class="fin-note fin-good"><b>Posted:</b> ${r.charges} fees, ${r.students} students, ${kes(r.total)}.</p>`;
+            postedBox(out, r, { ...body, batchLabel: f.elements.batch.selectedOptions[0] && f.elements.batch.value ? f.elements.batch.value : '',
+                student: state.billStudent ? state.billStudent.name : '' });
         } catch (err) { fail(err); }
+    }
+
+    /* After billing (owner, 2026-12-02): a green box with what was posted, and the posting report as a PDF pop-up (download
+       from it): totals, each fee, then each student with the fees billed */
+    function postedBox(out, r, choice) {
+        state.lastPosting = { r, choice, at: new Date() };
+        if (out) out.innerHTML = `<div class="fin-saved-box" role="status"><p>Invoices posted: ${r.charges} fee${r.charges === 1 ? '' : 's'} billed to ${r.students} student${r.students === 1 ? '' : 's'}, ${kes(r.total)} in all, for ${esc(choice.term)}${choice.course ? ' - ' + esc(choice.course) : ''}.</p>
+            <button type="button" class="fin-saved-view" data-act="posting-pdf">&#128196; View posted invoices (PDF)</button></div>`;
+        postingPdf();
+    }
+    function postingPdf() {
+        const p = state.lastPosting;
+        if (!p) return;
+        const { r, choice } = p, lines = r.lines || [];
+        const money = v => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const byFee = new Map(), byStudent = new Map();
+        for (const l of lines) {
+            const f = byFee.get(l.fee) || { students: 0, amount: 0 }; f.students++; f.amount += l.amount; byFee.set(l.fee, f);
+            const s = byStudent.get(l.admNo) || { name: l.name, course: l.course, fees: [], amount: 0 }; s.fees.push(l.fee); s.amount += l.amount; byStudent.set(l.admNo, s);
+        }
+        const subtitle = [`Period: ${choice.term}`, choice.course ? 'Course: ' + choice.course : 'All courses', choice.batchLabel ? (isYear(choice.batchLabel) ? 'Academic Year: ' : 'Batch: ') + choice.batchLabel : '',
+            choice.student ? 'Student: ' + choice.student : '', 'Posted by: ' + ((typeof fewaSession !== 'undefined' && fewaSession && fewaSession.username) || ''),
+            'On: ' + p.at.toLocaleString('en-GB')].filter(Boolean).join('   |   ');
+        pdfOut('Invoices Posted', [
+            { heading: 'Summary', text: [`Fees billed: ${r.charges}`, `Students billed: ${r.students}`, `Total billed: KES ${money(r.total)}`] },
+            { heading: 'By fee', head: ['Fee', 'Students', 'Amount (KES)'], body: [...byFee].map(([fee, f]) => [fee, f.students, money(f.amount)]),
+                foot: ['Total', r.students, money(r.total)] },
+            { heading: 'By student', head: ['AdmNo', 'Student', 'Course', 'Fees billed', 'Amount (KES)'],
+                body: [...byStudent].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).map(([adm, s]) => [adm, s.name, s.course, s.fees.join(', '), money(s.amount)]),
+                foot: ['', '', '', 'Total', money(r.total)] }
+        ], subtitle);
     }
 
     async function invUpload(key) {
@@ -1446,10 +1510,11 @@
     async function confirmPost() {
         if (!state.preview) return;
         try {
+            const choice = { term: state.preview.term, course: state.preview.course || '' };
             const result = await call('POST', '/post-fees', state.preview);
             showToast(`${result.charges} charge${result.charges === 1 ? '' : 's'} posted to ${result.students} student${result.students === 1 ? '' : 's'} (${kes(result.total)}).`);
             state.preview = null;
-            document.getElementById('finPostResult').innerHTML = '';
+            postedBox(document.getElementById('finPostResult'), result, choice);
         } catch (err) { fail(err); }
     }
 
@@ -1702,7 +1767,8 @@
         // Fee structure per class
         'grid-load': () => loadGrid(),
         'go-fee-setup': () => { const link = document.querySelector('#sidebar [data-open="finance-setup"]'); if (link) link.click(); },
-        'grid-view': () => { state.feeListOpen = true; const d = document.getElementById('finFeeList'); d.open = true; d.scrollIntoView({ behavior: 'smooth' }); },
+        'grid-view': gridPdf,
+        'posting-pdf': postingPdf,
         'fs-template': async () => { try { await FewaExcel.template(FS_TEMPLATE, fsColumns(), 'Fee structure'); } catch (err) { fail(err); } },
         'fs-upload': uploadFeeFile,
         // Allocate
