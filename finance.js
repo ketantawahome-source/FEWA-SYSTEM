@@ -1565,7 +1565,7 @@
         const box = document.createElement('div');
         box.id = 'finOverlay';
         box.innerHTML = `<div class="fin-paper${opts.slip ? ' fin-slip' : ''}"><div class="fin-paper-bar no-print">
-            <button type="button" class="btn-submit" data-act="print">Print</button>${opts.download ? '<button type="button" class="btn-secondary" data-act="download-overlay">Download PDF</button>' : ''}
+            <button type="button" class="btn-submit" data-act="print">Print</button>${opts.download ? '<button type="button" class="btn-secondary" data-act="download-overlay">Receipt Printout (PDF)</button>' : ''}
             <button type="button" class="btn-secondary" data-act="close-overlay">Close</button></div>${html}</div>`;
         if (opts.download) box.addEventListener('click', event => { if (event.target.closest('[data-act="download-overlay"]')) opts.download(); });
         document.body.appendChild(box);
@@ -1622,32 +1622,15 @@
             { doc: 'receipt', docDate: String(payment.paidOn || '').slice(0, 10), final: !payment.voided },
             { slip: true, download: () => receiptPdf(payment, balance) });
     }
-    function receiptPdf(payment, balance) {
-        if (!window.jspdf || !window.jspdf.jsPDF) return showToast('The PDF maker is still loading. Try again in a moment.', 'warning');
-        const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a6' });
-        const o = state.org || {}, W = doc.internal.pageSize.getWidth(), M = 8;
-        let y = 11;
-        doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(49, 24, 77);
-        doc.text(doc.splitTextToSize(o.collegeName || 'FEWA Beauty & Fashion College', W - 2 * M), W / 2, y, { align: 'center' }); y += 5;
-        doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(90, 90, 90);
-        const contact = [o.postalAddress, o.phone].filter(Boolean).join('  ·  ');
-        if (contact) { doc.text(doc.splitTextToSize(contact, W - 2 * M), W / 2, y, { align: 'center' }); y += 4; }
-        doc.setDrawColor(223, 177, 91); doc.setLineWidth(0.6); doc.line(M, y, W - M, y); y += 6;
-        doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(128, 0, 32); doc.text(payment.voided ? 'OFFICIAL RECEIPT (REVERSED)' : 'OFFICIAL RECEIPT', W / 2, y, { align: 'center' }); y += 6;
-        doc.setFontSize(8.5); doc.setTextColor(30, 30, 30);
-        doc.text('No. ' + payment.receiptNo, M, y); doc.text(date(payment.paidOn), W - M, y, { align: 'right' }); y += 7;
-        doc.setFontSize(15); doc.setTextColor(30, 110, 50); doc.text(kes(payment.amount), W / 2, y, { align: 'center' }); y += 7;
-        doc.setFontSize(8);
-        for (const [k, v] of receiptLines(payment, balance)) {
-            const lines = doc.splitTextToSize(String(v), W - 2 * M - 30);
-            doc.setFont('helvetica', 'bold'); doc.setTextColor(80, 80, 80); doc.text(k, M, y);
-            doc.setFont('helvetica', 'normal'); doc.setTextColor(20, 20, 20); doc.text(lines, M + 30, y);
-            y += 4.2 * lines.length + 1;
-        }
-        y += 3; doc.setFontSize(7); doc.setTextColor(120, 120, 120);
-        doc.text('Thank you. This receipt is a record of the college system.', W / 2, y, { align: 'center' });
-        doc.text('Printed ' + new Date().toLocaleString('en-GB'), W / 2, y + 4, { align: 'center' });
-        doc.save(`Receipt-${String(payment.receiptNo).replace(/[^A-Za-z0-9-]/g, '-')}.pdf`);
+    // The receipt printout (receipt-pdf.js, the owner's example) in the PDF pop-up, to download or print
+    async function receiptPdf(payment, balance) {
+        if (!window.jspdf || !window.jspdf.jsPDF || typeof buildReceiptPdf !== 'function') return showToast('The PDF maker is still loading. Try again in a moment.', 'warning');
+        const who = typeof getAccounts === 'function' && getAccounts().find(a => a.username === payment.createdBy);
+        const servedBy = who ? [who.firstName, who.lastName].filter(Boolean).join(' ') || who.name || payment.createdBy : payment.createdBy;
+        const doc = await buildReceiptPdf({ org: state.org || {}, receiptNo: payment.receiptNo, paidOn: payment.paidOn, studentName: payment.studentName, admNo: payment.admNo,
+            amount: payment.amount, method: METHOD_NAME[payment.method] || payment.method, reference: payment.reference, paidBy: payment.paidBy,
+            balance, servedBy, note: payment.note, voided: payment.voided });
+        showReportPdf('Receipt Printout', doc);
     }
 
     function printStatement() {

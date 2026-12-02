@@ -18,6 +18,7 @@
     <script src="vendor/jspdf.umd.min.js" defer></script>
     <script src="vendor/jspdf.plugin.autotable.min.js" defer></script>
     <script src="report-pdf.js?v=20261201a" defer></script>
+    <script src="receipt-pdf.js?v=20261202a" defer></script>
     <script>requireStudentLogin();</script>
     <link rel="stylesheet" href="styles.css?v=20261202g">
     <style>
@@ -187,9 +188,15 @@
                     <td class="num">${amount2(p.amount)}</td><td class="num"><button type="button" class="fee-statement-print sp-small-btn" onclick="printMyReceipt('${escapeHtml(p.id)}')">Print Receipt</button></td></tr>`).join('')}
                 </tbody></table></div>`;
         }
-        function printMyReceipt(id) {
+        async function printMyReceipt(id) {
             const p = (feeStatement && feeStatement.payments || []).find(x => x.id === id);
             if (!p) return;
+            if (typeof buildReceiptPdf === 'function' && typeof showReportPdf === 'function' && window.jspdf) {
+                const doc = await buildReceiptPdf({ org: portalOrg || {}, receiptNo: p.receiptNo, paidOn: p.paidOn, studentName: fullName(student), admNo: student.admNo,
+                    amount: p.amount, method: METHOD_NAMES[p.method] || p.method, reference: p.reference, paidBy: p.paidBy, balance: feeStatement.balance,
+                    servedBy: p.servedBy, note: p.note });
+                return showReportPdf('Receipt Printout', doc);
+            }
             if (!window.jspdf || !window.jspdf.jsPDF || typeof showReportPdf !== 'function') return alert('The PDF maker is still loading. Try again in a moment.');
             const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a6' });
             const W = doc.internal.pageSize.getWidth(), M = 8;
@@ -325,7 +332,7 @@
             if (!banks.length && d.bankAccountNo) parts.push(bankLine(d.bankName, d.bankBranch, d.bankAccountName, d.bankAccountNo, ''));
             return parts.length ? `<div class="report-subtitle">How to Pay</div><p>${parts.join('<br>')}</p><p><small>Quote your AdmNo <b>${escapeHtml(student.admNo)}</b> as the reference. Payments appear here once the accounts office has recorded them.</small></p>` : '';
         }
-        let portalCollegeName = '';   // Settings > Organisation (Print Fee Statement)
+        let portalCollegeName = '', portalOrg = null;   // Settings > Organisation (Print Fee Statement, receipts)
         let documentFiles = [];
         let portalTab = 'profile';
 
@@ -993,6 +1000,7 @@
             const settings = await readAll('settings');
             const org = settings.find(s => s.key === 'organization');
             portalCollegeName = (org && org.collegeName) || portalCollegeName;
+            portalOrg = org || null;
             // The college name as in the staff sidebar: the first word large, the rest below it
             if (org && org.collegeName) {
                 const [first, ...rest] = org.collegeName.trim().split(/\s+/);

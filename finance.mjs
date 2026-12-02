@@ -176,6 +176,13 @@ async function statement(db, studentId, forStudent = false) {
     // Cash Basis receipts are income for one fee, not against the fees: listed, but not taken off the balance
     const paid = sum(payments.rows.filter(p => p.receiptingModel !== 'CASH'));
     const cashBasis = sum(payments.rows.filter(p => p.receiptingModel === 'CASH'));
+    // (the receipts printed by a student say who served them: the staff member's name, not their login)
+    if (forStudent && payments.rows.length) {
+        const users = [...new Set(payments.rows.map(p => p.createdBy).filter(Boolean))];
+        const { rows: staffRows } = await db.query(`SELECT username, concat_ws(' ', first_name, last_name) AS name FROM ${T('staff')} WHERE username = ANY($1::text[])`, [users]);
+        const names = new Map(staffRows.map(s => [s.username, s.name.trim()]));
+        payments.rows.forEach(p => { p.servedBy = names.get(p.createdBy) || 'Accounts Office'; });
+    }
     const strip = rows => forStudent ? rows.map(({ createdBy, voidReason, ...rest }) => rest) : rows;
     return {
         student: { id: student.id, admNo: student.adm_no, name: nameOf(student), course: student.admission_course,
