@@ -29,7 +29,7 @@
     <script>
         requireLogin();
     </script>
-    <link rel="stylesheet" href="styles.css?v=20261202e">
+    <link rel="stylesheet" href="styles.css?v=20261202f">
     <style>
         /* Settings > Organisation Setup > Batches: compact, labels beside the boxes, two columns */
         .batch-page { font-size: 14px; }
@@ -4325,7 +4325,7 @@
                         <button type="button" onclick="printStudentEnquiry()">Print</button>
                     </div>`)}
                     <div class="enquiry-tiles">
-                        ${tile('blue', 'KES —', 'Fee Balance', 'money', 'enquiryFinance()')}
+                        ${tile('blue', regStatement ? 'KES ' + Number(regStatement.balance || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) : 'KES —', 'Fee Balance', 'money', "showPortalTab('fees')")}
                         ${tile('green', docs.length, 'Documents Uploaded', 'documents', "showPortalTab('documents')")}
                         ${tile(active ? 'orange' : 'red', active ? 'Active' : 'Inactive', 'Academic Status', 'status', "showPortalTab('status')")}
                         ${tile('purple', daysSince, `Day${daysSince === 1 ? '' : 's'} Since Admission`, 'calendar', "showPortalTab('admission')")}
@@ -4347,8 +4347,9 @@
                 registration: box('Course Registration', enquiryRegistrationList(s, regs, unitTitles, regShort ? durationText(regCourse.duration, regCourse.durationType) : '',
                     regStatement ? regStatement.charges || [] : null),
                     `<button type="button" onclick="enquiryRegisterUnits()">Register Units</button>`),
-                fees: box('Fee Statement', '<p class="empty-state">No fee records yet. Fee payments are not recorded in the system yet.</p>',
-                    `<button type="button" onclick="enquiryFinance()">Open Manage Finance</button>`),
+                fees: box('Fee Statement', enquiryFeesHtml(regStatement, s),
+                    `<button type="button" onclick="printEnquiryFees()">Print Fee Statement</button>
+                     <button type="button" onclick="enquiryFinance()">Open Manage Finance</button>`),
                 family: box('Family & Contacts', (['Father', 'Mother', 'Guardian'].map(section).join('')
                     || '<div class="report-subtitle">Parents / Guardian</div><p class="empty-state">No parent or guardian details recorded.</p>')
                     + section('Emergency Contact')),
@@ -4407,11 +4408,77 @@
             document.documentElement.classList.add('enquiry-open');
         }
 
+        /* Student Enquiry > Fee Statement (owner, 2026-12-02): the same statement the student sees in the Student Portal
+           (Posting Date, Ref #, Description, Debit, Credit, Running Balance), from Manage Finance (GET /finance/student/:id).
+           Staff also see what was reversed, greyed out below, with the reason and who reversed it. */
+        let enquiryFeeTable = '';
+        function enquiryFeesHtml(st, s) {
+            if (!st) return '<p class="empty-state">The fee statement could not be loaded (it needs a Manage Finance right).</p>';
+            const amount2 = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+            const date = iso => iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '';
+            const sem = term => Number((String(term || '').match(/(\d+)/) || [])[1]) || 1;
+            const METHOD = { MPESA: 'M-Pesa', BANK: 'Bank', CASH: 'Cash', CHEQUE: 'Cheque' };
+            const chargeLine = c => ({ at: c.createdAt, ref: c.amount < 0 ? 'CR-' + String(c.id).slice(-6).toUpperCase() : `INV-${s.admNo}-S${sem(c.term)}`,
+                text: c.amount < 0 ? `${c.description}${c.term ? ' ' + c.term : ''} (credit)` : `Fees for ${c.description}${c.term ? ' - ' + c.term : ''}`,
+                debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0, why: c.voidReason, by: c.voidedBy || '' });
+            const payLine = p => ({ at: p.paidOn, ref: p.receiptNo, text: `${METHOD[p.method] || p.method}${p.reference ? ' ' + p.reference : ''} - Payment`,
+                debit: 0, credit: p.amount, why: p.voidReason, by: '' });
+            // (a Cash Basis receipt is income for one fee, not a fee payment: it is not on the fee statement)
+            const pays = st.payments.filter(p => p.receiptingModel !== 'CASH');
+            const lines = [...st.charges.filter(c => !c.voided).map(chargeLine), ...pays.filter(p => !p.voided).map(payLine)]
+                .sort((a, b) => String(a.at).slice(0, 10).localeCompare(String(b.at).slice(0, 10)) || (b.debit - a.debit));
+            const reversed = [...st.charges.filter(c => c.voided).map(chargeLine), ...pays.filter(p => p.voided).map(payLine)]
+                .sort((a, b) => String(a.at).localeCompare(String(b.at)));
+            if (!lines.length && !reversed.length) return '<p class="empty-state">No fees billed or payments received yet for this student.</p>';
+            let running = 0;
+            enquiryFeeTable = `<table class="data-table fee-statement-table"><thead><tr><th>Posting Date</th><th>Ref #</th><th>Description</th>
+                    <th class="num">Debit Amount</th><th class="num">Credit Amount</th><th class="num">Running Balance</th></tr></thead><tbody>
+                ${lines.map(l => { running = Math.round((running + l.debit - l.credit) * 100) / 100; return `<tr><td>${date(l.at)}</td><td>${escapeHtml(l.ref || '')}</td>
+                    <td>${escapeHtml(l.text)}</td><td class="num">${amount2(l.debit)}</td><td class="num">${amount2(l.credit)}</td><td class="num">${amount2(running)}</td></tr>`; }).join('')
+                    || '<tr class="empty-row"><td colspan="6">Nothing standing.</td></tr>'}
+                </tbody><tfoot><tr><th colspan="3">Totals</th><th class="num">${amount2(st.charged)}</th><th class="num">${amount2(st.paid)}</th>
+                    <th class="num">${amount2(st.balance)}</th></tr></tfoot></table>`;
+            const standing = st.balance > 0 ? `Owes <b>KES ${amount2(st.balance)}</b>.` : st.balance < 0 ? `Paid <b>KES ${amount2(-st.balance)}</b> in advance.` : 'Fees fully paid.';
+            return `<dl class="detail-grid"><div><dt>Total Charged</dt><dd>KES ${amount2(st.charged)}</dd></div><div><dt>Total Paid</dt><dd>KES ${amount2(st.paid)}</dd></div>
+                    <div><dt>Balance</dt><dd>KES ${amount2(st.balance)}</dd></div></dl><p>${standing} <small>(a running balance above 0 is owed; below 0 is paid in advance)</small></p>
+                <div class="table-wrap">${enquiryFeeTable}</div>
+                ${reversed.length ? `<details class="enquiry-reversed"><summary>Reversed entries (${reversed.length}) - not counted</summary><div class="table-wrap"><table class="data-table">
+                    <thead><tr><th>Date</th><th>Ref #</th><th>Description</th><th class="num">Debit</th><th class="num">Credit</th><th>Why reversed</th></tr></thead><tbody>
+                    ${reversed.map(l => `<tr><td>${date(l.at)}</td><td>${escapeHtml(l.ref || '')}</td><td>${escapeHtml(l.text)}</td><td class="num">${amount2(l.debit)}</td>
+                        <td class="num">${amount2(l.credit)}</td><td>${escapeHtml(l.why || '')}${l.by ? ' <small>(' + escapeHtml(l.by) + ')</small>' : ''}</td></tr>`).join('')}</tbody></table></div></details>` : ''}`;
+        }
+        // Print Fee Statement: a print window with the college name, the student and the statement only
+        function printEnquiryFees() {
+            if (!enquiryFeeTable || !enquiryStudent) return;
+            const w = window.open('', '_blank');
+            if (!w) return showToast('Allow pop-ups for this site to print the statement.', 'warning');
+            const college = (document.querySelector('#sidebar .brand') || {}).innerText || 'FEWA Beauty & Fashion College';
+            const st = enquiryStudent;
+            w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Fee Statement - ${escapeHtml(st.admNo)}</title><style>
+                body{font-family:Arial,sans-serif;margin:24px;color:#222} h1{font-size:20px;margin:0;color:#31184d} h2{font-size:15px;margin:4px 0 14px;color:#800020}
+                p{margin:2px 0 12px;font-size:13px} table{width:100%;border-collapse:collapse;font-size:12px} th{background:#000;color:#fff;text-align:left;padding:8px}
+                td{padding:7px 8px;border-bottom:1px solid #ddd} tbody tr:nth-child(odd){background:#f1f4f8} .num{text-align:right} tfoot th{background:#eee;color:#000}
+                </style></head><body><h1>${escapeHtml(college.replace(/\s+/g, ' ').trim())}</h1><h2>FEE STATEMENT</h2>
+                <p><b>${escapeHtml(st.admNo)}</b> - ${escapeHtml(fullName(st))}${st.admissionCourse ? ' - ' + escapeHtml(st.admissionCourse) : ''}<br>Printed ${new Date().toLocaleString('en-GB')}</p>
+                ${enquiryFeeTable}</body></html>`);
+            w.document.close();
+            w.focus();
+            setTimeout(() => w.print(), 300);
+        }
+
         function showPortalTab(key) {
             portalTab = key;
             document.querySelectorAll('[data-portal-tab]').forEach(b => b.classList.toggle('active', b.dataset.portalTab === key));
             document.querySelectorAll('[data-portal-panel]').forEach(p => p.hidden = p.dataset.portalPanel !== key);
             document.querySelector('.enquiry-main').scrollTop = 0;
+            // the latest fees billed, receipts and reversals for this student, each time the Fee Statement is opened
+            if (key === 'fees' && enquiryStudent) {
+                const who = enquiryStudent;
+                api('GET', '/finance/student/' + encodeURIComponent(who.id)).then(st => {
+                    const body = document.querySelector('[data-portal-panel="fees"] .enquiry-box-body');
+                    if (body && enquiryStudent === who && portalTab === 'fees') body.innerHTML = enquiryFeesHtml(st, who);
+                }).catch(() => { });
+            }
         }
 
         function closeStudentEnquiry() {

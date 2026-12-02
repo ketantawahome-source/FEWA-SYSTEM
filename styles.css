@@ -6905,3 +6905,7 @@ tr.stamp-old td { color: #9a8fae; }
 .fee-statement-table tbody tr:nth-child(odd) { background: #f1f4f8; }
 .fee-statement-table .num { text-align: right; white-space: nowrap; }
 .fee-statement-table tfoot th { background: #ece8f2; }
+.enquiry-reversed { margin-top: 14px; color: #777; }
+.enquiry-reversed summary { cursor: pointer; font-weight: 600; }
+.enquiry-reversed td { color: #888; text-decoration: line-through; }
+.enquiry-reversed td:last-child { text-decoration: none; }
