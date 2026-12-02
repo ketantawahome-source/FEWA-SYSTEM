@@ -7,7 +7,8 @@
     // Tabs as the owner's example (2026-12-01): Dashboard, Receipt, Report (the receipts register), Student Fee (statement),
     // Structure (fee structure), Balances
     const TABS = [['dashboard', 'Dashboard'], ['receipt', 'Receipt'], ['allocate', 'Allocate'], ['payments', 'Report'], ['send', 'Send'],
-        ['statement', 'Student Fee'], ['fees', 'Structure'], ['invoice', 'Invoice'], ['balances', 'Balances']];
+        ['statement', 'Student Fee'], ['fees', 'Structure'], ['invoice', 'Invoice']];
+    // Balances is a module of its own (owner, 2026-12-02): Manage Finance > Balances, no Payments tab row
     // How fees can be paid: the Payment Methods of Fee Setup (loaded when the page opens); these four until then.
     // METHOD_NAME also keeps the names of older payments, and NEEDS_REF says which methods need a code / slip number.
     let METHODS = [['MPESA', 'M-Pesa'], ['BANK', 'Bank Deposit / EFT'], ['CASH', 'Cash'], ['CHEQUE', 'Cheque']];
@@ -94,12 +95,18 @@
 
     /* ---------- The frame: tabs ---------- */
     function frame() {
+        if (state.tab === 'balances') { app().innerHTML = '<div id="finBody"></div>'; return; }
         app().innerHTML = `<div class="fin-tabs" role="tablist">${TABS.map(([key, name]) =>
             `<button type="button" role="tab" class="fin-tab${key === state.tab ? ' active' : ''}" data-act="tab" data-tab="${key}">${name}</button>`).join('')}</div>
             <div id="finBody"></div>`;
     }
 
     async function show(tab) {
+        // leaving the Balances module for a Payments screen (e.g. a Statement button): the side menu follows
+        if (tab && tab !== 'balances' && state.tab === 'balances') {
+            const payments = document.querySelector('#sidebar [data-open="finance"]');
+            if (payments && typeof switchTab === 'function') switchTab('financeTab', payments);
+        }
         state.tab = tab || state.tab;
         const mine = ++state.token; // a slow answer for a tab already left is dropped
         frame();
@@ -115,10 +122,12 @@
         }
     }
 
-    window.financeOpen = async function () {
+    // tab: 'balances' from the Manage Finance > Balances link; the Payments link leaves Balances for the Dashboard
+    window.financeOpen = async function (tab) {
         if (!app()) return;
         if (!app().dataset.ready) { app().dataset.ready = '1'; wire(); }
         try { await loadSettings(); } catch (err) { fail(err); }
+        if (tab) state.tab = tab; else if (state.tab === 'balances') state.tab = 'dashboard';
         show(state.tab);
     };
 

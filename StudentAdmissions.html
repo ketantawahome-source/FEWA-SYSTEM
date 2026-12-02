@@ -18,7 +18,7 @@
     <script src="backup.js?v=20261104f"></script>
     <script src="email-config.js"></script>
     <script src="backup-page.js?v=20261127a"></script>
-    <script src="finance.js?v=20261202a"></script>
+    <script src="finance.js?v=20261202b"></script>
     <script src="finance-reports.js?v=20261201b"></script>
     <script src="fee-setup.js?v=20261202a"></script>
     <script src="icons.js"></script>
@@ -117,6 +117,9 @@
                     </li>
                     <li class="submenu-item" data-open="finance-setup" onclick="openFinance('financeFeeSetupPane', this)">
                         <span class="icon-circle"></span> Fee Setup
+                    </li>
+                    <li class="submenu-item" data-open="finance-balances" onclick="openFinance('financePaymentsPane', this, 'balances')">
+                        <span class="icon-circle"></span> Balances
                     </li>
                 </ul>
             </li>
@@ -1177,13 +1180,13 @@
         }
 
         // Manage Finance has two sidebar links: Payments and Fee Setup (Fee Payment Details was removed 2026-12-01: its M-Pesa and bank fields are in Fee Setup > Bank Accounts)
-        function openFinance(paneId, element) {
+        // Balances (owner, 2026-12-02) has its own sidebar link too: it opens Payments on the Balances tab
+        function openFinance(paneId, element, tab) {
             switchTab('financeTab', element);
             ['financePaymentsPane', 'financeFeeSetupPane'].forEach(pane =>
                 document.getElementById(pane).style.display = pane === paneId ? 'block' : 'none');
             if (paneId === 'financeFeeSetupPane' && typeof feeSetupOpen === 'function') feeSetupOpen();
-            if (paneId === 'financePaymentsPane' && typeof financeOpen === 'function')
-            financeOpen();
+            if (paneId === 'financePaymentsPane' && typeof financeOpen === 'function') financeOpen(tab || '');
         }
 
         /* ---------- Settings ---------- */
