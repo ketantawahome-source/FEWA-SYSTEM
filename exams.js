@@ -121,6 +121,11 @@ const EXAM_TABS = [
         sort: (a, b) => String(a.course).localeCompare(String(b.course)) || Number(b.minMark) - Number(a.minMark),
         same: (a, b) => same(a.course, b.course) && same(a.grade, b.grade),
         label: r => `${r.grade} (${r.course})`,
+        // Marks (and GPA) typed from the top down, e.g. A = 90 to 80, are kept as 80 to 90 (owner, 2026-12-02)
+        tidy: r => {
+            if (r.minMark !== '' && r.maxMark !== '' && Number(r.minMark) > Number(r.maxMark)) [r.minMark, r.maxMark] = [r.maxMark, r.minMark];
+            if (r.gpaFrom !== '' && r.gpaTo !== '' && Number(r.gpaFrom) > Number(r.gpaTo)) [r.gpaFrom, r.gpaTo] = [r.gpaTo, r.gpaFrom];
+        },
         check: (r, others) => {
             if (Number(r.minMark) > Number(r.maxMark)) return 'Marks from is above Marks to.';
             if (r.gpaFrom !== '' && r.gpaTo !== '' && Number(r.gpaFrom) > Number(r.gpaTo)) return 'GPA from is above GPA to.';
@@ -403,7 +408,7 @@ async function saveExamRecord() {
         if (f.upper) v = v.toUpperCase();
         if (f.type === 'number' && v !== '') {
             if (!Number.isFinite(Number(v)) || Number(v) < (f.min ?? 0) || Number(v) > (f.max ?? 100000)) {
-                return alert(`${f.label}: enter a number from ${f.min ?? 0} to ${f.max ?? 100000}.`);
+                return examAlert(`${f.label}: enter a number from ${f.min ?? 0} to ${f.max ?? 100000}.`);
             }
             v = Number(v);
         }
@@ -421,11 +426,12 @@ async function saveExamRecord() {
 
 // Checks a record (required fields, the tab's own check, one already like it) and saves it; true when saved
 async function storeExamRecord(t, record) {
+    if (t.tidy) t.tidy(record);
     const missing = t.fields.filter(f => f.required && record[f.name] === '').map(f => f.label);
-    if (missing.length) { alert('Please fill in: ' + missing.join(', ') + '.'); return false; }
+    if (missing.length) { examAlert('Please fill in: ' + missing.join(', ') + '.'); return false; }
     const others = examRows(t.store).filter(r => r.id !== examEditing);
     const problem = t.check ? t.check(record, others.filter(o => !t.same(o, record))) : '';
-    if (problem) { alert(problem); return false; }
+    if (problem) { examAlert(problem); return false; }
     const existing = others.find(o => t.same(o, record));
     if (existing && !await fewaConfirm(`${t.label(existing)} is already in the list. Replace it?`)) return false;
     const old = examRows(t.store).find(r => r.id === examEditing);
@@ -445,7 +451,7 @@ async function storeExamRecord(t, record) {
         showToast(`${t.label(saved)} saved.`);
         examEditing = null;
         return true;
-    } catch (err) { alert('It could not be saved: ' + err.message); await loadData(); return false; }
+    } catch (err) { examAlert('It could not be saved: ' + err.message); await loadData(); return false; }
 }
 
 function editExamRecord(id) {
@@ -480,14 +486,14 @@ async function deleteExamRecord(id) {
     const t = examTab();
     const r = examRows(t.store).find(x => x.id === id);
     if (!r) return;
-    if (t.inUse && t.inUse(r)) return alert(`${t.label(r)} is in use on another tab, so it is kept. Change or remove those entries first.`);
+    if (t.inUse && t.inUse(r)) return examAlert(`${t.label(r)} is in use on another tab, so it is kept. Change or remove those entries first.`);
     if (!await fewaConfirm(`Remove ${t.label(r)}?`)) return;
     try {
         await fewaDB.remove(t.store, id);
         if (examEditing === id) clearExamForm();
         showToast(`${t.label(r)} removed.`);
         await loadData();
-    } catch (err) { alert('It could not be removed: ' + err.message); await loadData(); }
+    } catch (err) { examAlert('It could not be removed: ' + err.message); await loadData(); }
 }
 
 /* ---------- Excel upload (tabs with "upload", e.g. Group exam types) ----------
@@ -517,36 +523,36 @@ function downloadExamTemplate() {
     const help = Object.fromEntries(up.help);
     const choices = up.choices ? up.choices() : {};
     FewaExcel.template(up.file, up.headers.map(h => ({ title: h, field: h, required: (up.required || []).includes(h), help: help[h],
-        choices: choices[h], open: (up.open || []).includes(h) })), up.sheet).catch(err => alert(err.message));
+        choices: choices[h], open: (up.open || []).includes(h) })), up.sheet).catch(err => examAlert(err.message));
 }
 
 async function uploadExamRows() {
     if (!allowed('exams', 'edit')) return;
     const t = examTab(), up = t.upload;
     const f = $('examFile').files[0];
-    if (!f) return alert('Choose the filled-in Excel file first.');
-    if (f.size > 10 * 1024 * 1024) return alert('The file is larger than 10 MB.');
+    if (!f) return examAlert('Choose the filled-in Excel file first.');
+    if (f.size > 10 * 1024 * 1024) return examAlert('The file is larger than 10 MB.');
     let XLSX;
-    try { XLSX = await loadXlsx(); } catch (err) { return alert(err.message); }
+    try { XLSX = await loadXlsx(); } catch (err) { return examAlert(err.message); }
     let rows;
     try {
         const book = XLSX.read(await f.arrayBuffer(), { type: 'array' });
         // Only the system's own template (or its feedback file) is accepted
         const wrong = FewaExcel.templateProblem(book, up.file);
-        if (wrong) return alert(wrong);
+        if (wrong) return examAlert(wrong);
         rows = XLSX.utils.sheet_to_json(book.Sheets[book.SheetNames[0]], { header: 1, defval: '', raw: false })
             .map(r => r.map(c => String(c).trim()));
-    } catch { return alert('The file could not be read. Save it as .xlsx from Excel and try again.'); }
+    } catch { return examAlert('The file could not be read. Save it as .xlsx from Excel and try again.'); }
     // The headings decide the columns (any order); "Unit name" may also be "Unit code"
     const key = h => h.toLowerCase().replace(/[^a-z]/g, '').replace(/^unit(name|code|title)$/, 'unit');
     const header = (rows[0] || []).map(key);
-    if (!header.includes('course')) return alert('The first row must hold the headings. Download the template to see them.');
+    if (!header.includes('course')) return examAlert('The first row must hold the headings. Download the template to see them.');
     const lines = rows.slice(1).map((r, i) => ({ r, n: i + 2 })).filter(({ r }) => r.some(Boolean)).map(({ r, n }) => {
         const get = name => { const at = header.indexOf(name); return at >= 0 ? r[at] || '' : ''; };
         const result = up.row(get);
         return { n, r, cells: up.headers.map(h => get(key(h))), record: typeof result === 'string' ? null : result, note: typeof result === 'string' ? result : '' };
     });
-    if (!lines.length) return alert('The file has no rows under the headings.');
+    if (!lines.length) return examAlert('The file has no rows under the headings.');
     // Rows like an earlier row of the file are left out; rows like one in the list replace it
     const seen = [];
     for (const l of lines.filter(l => l.record)) {
@@ -572,10 +578,10 @@ async function uploadExamRows() {
     if (badLines.length) {
         if (window.FewaExcel) FewaExcel.feedback(f.name, rows[0] || [], lines.map(l => l.r), lines.map(l => ({ ok: false,
             text: 'NOT saved: ' + (l.record ? 'this row is fine, but the file has rows to correct (nothing was saved)' : l.note) })), up.file);
-        return alert(`Nothing was saved: ${badLines.length} row${badLines.length === 1 ? ' has' : 's have'} a problem (shown in red in the table). ` +
+        return examAlert(`Nothing was saved: ${badLines.length} row${badLines.length === 1 ? ' has' : 's have'} a problem (shown in red in the table). ` +
             'Correct them in Excel and upload the file again. A copy of your file with a Feedback column has been downloaded.');
     }
-    if (!good.length) { feedback(); return alert('No row can be saved. The table shows why for each row.'); }
+    if (!good.length) { feedback(); return examAlert('No row can be saved. The table shows why for each row.'); }
     if (!await fewaConfirm(`Save ${good.length} row${good.length === 1 ? '' : 's'}?`)) return feedback();
     try {
         for (const l of good) {
@@ -584,12 +590,18 @@ async function uploadExamRows() {
             l.done = true;
         }
         showToast(`${good.length} row${good.length === 1 ? '' : 's'} saved.`);
-    } catch (err) { alert('Not every row could be saved: ' + err.message); }
+    } catch (err) { examAlert('Not every row could be saved: ' + err.message); }
     feedback();
     showLines();
     $('examFile').value = '';
     chosenExamFile();
     await loadData();
+}
+
+// A message in the system's own box (safe-actions.js fewaNotice), not the browser's pop-up; returns nothing, as alert did
+function examAlert(message) {
+    if (typeof fewaNotice === 'function') fewaNotice('PLEASE CHECK',escapeHtml(message), 'warn');
+    else window.alert(message);
 }
 
 /* ---------- Tabs edited in their rows (inline: Grading system) ----------
@@ -623,7 +635,7 @@ function renderInlineRows(t) {
         ? `type="number" step="any" min="${f.min ?? 0}" max="${f.max ?? 100000}"` : `type="text" maxlength="${f.max || 200}"`}${f.list
         ? ` list="ex_${f.name}_list"` : ''} value="${escapeHtml(value === undefined || value === null ? '' : f.type === 'number' && value !== '' ? Number(value) : value)}">`;
     const shown = (f, r) => f.name === 'points' ? examPoints(r.points) : f.type === 'number' ? examNum(r[f.name]) : (r[f.name] || '');
-    const tick = id => `<button type="button" class="exam-icon exam-ok" title="Save" aria-label="Save" onclick="saveInlineRow('${id}')">&#10004;</button>`;
+    const tick = id => `<button type="button" class="exam-icon exam-ok" title="Save" aria-label="Save" data-ask="Save this ${escapeHtml(t.title === 'Grading system' ? 'grade' : 'row')}?" onclick="saveInlineRow('${id}')">&#10004;</button>`;
     const cross = `<button type="button" class="exam-icon exam-no" title="Cancel" aria-label="Cancel" onclick="cancelInlineRow()">&#10006;</button>`;
     $('examRows').innerHTML = rows.map(r => r.id === examEditing
         ? `<tr class="editing" data-id="${r.id}"><td class="unit-actions">${tick(r.id)}${cross}</td><td>${escapeHtml(r[filter.name] || '')}</td>
@@ -662,7 +674,7 @@ async function saveInlineRow(id) {
         if (f.upper) v = v.toUpperCase();
         if (f.type === 'number' && v !== '') {
             if (!Number.isFinite(Number(v)) || Number(v) < (f.min ?? 0) || Number(v) > (f.max ?? 100000)) {
-                return alert(`${f.label}: enter a number from ${f.min ?? 0} to ${f.max ?? 100000}.`);
+                return examAlert(`${f.label}: enter a number from ${f.min ?? 0} to ${f.max ?? 100000}.`);
             }
             v = Number(v);
         }

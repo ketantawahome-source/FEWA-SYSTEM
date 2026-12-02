@@ -162,8 +162,10 @@
         if (button.dataset.fewaAsked === 'yes') { delete button.dataset.fewaAsked; return; }
         event.preventDefault();
         event.stopImmediatePropagation();
-        const label = (button.textContent || '').trim().replace(/\s+/g, ' ') || 'Save';
-        fewaConfirm(/^save/i.test(label) ? `${label}?` : `Save: ${label}?`).then(yes => {
+        // a button may ask its own question (data-ask); an icon-only button (e.g. a tick) is named by its aria-label / title
+        const text = (button.textContent || '').trim().replace(/\s+/g, ' ');
+        const label = (/[a-z]/i.test(text) ? text : button.getAttribute('aria-label') || button.title || text) || 'Save';
+        fewaConfirm(button.dataset.ask || (/^save/i.test(label) ? `${label}?` : `Save: ${label}?`)).then(yes => {
             if (!yes || !button.isConnected) return;
             button.dataset.fewaAsked = 'yes';
             button.click();
