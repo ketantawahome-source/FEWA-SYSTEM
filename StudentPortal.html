@@ -275,7 +275,7 @@
             document.getElementById('spCrumbPage').innerText = PAGE_NAMES[key] || '';
             document.querySelector('.enquiry-main').scrollTop = 0;
             if (key === 'password') document.getElementById('spNew').focus();
-            if (key === 'registration' && regState && !regState.open) registrationClosedNotice();
+            if (key === 'registration' && regState && !regState.open && !regState.canChoose) registrationClosedNotice();
             // the latest fees billed and receipts, straight from the accounts office
             if (key === 'fees') api('GET', '/finance/my-statement').then(f => {
                 feeStatement = f;
@@ -542,7 +542,8 @@
             // The feedback shows up top in the notice box: registration closed, and / or no units for the course yet
             const st = regState || {};
             const units = (st.units || []).filter(u => !regCategory() || u.category === regCategory());
-            const notes = [registrationClosedText(),
+            // (while the student may choose units before paying, the fee message stays on the page, not in a pop-up)
+            const notes = [st.canChoose ? '' : registrationClosedText(),
                 units.length || (st.feeBlocked && !st.canChoose) ? '' : `No ${regCategory() ? escapeHtml(regCategory().toLowerCase()) : 'units'} are set up for your course <b>${escapeHtml(st.course || student.admissionCourse || '')}</b> yet. The college office sets up the course units.`]
                 .filter(Boolean);
             if (notes.length) portalNotice('REQUIRED', notes.join('<br><br>'));
