@@ -183,7 +183,7 @@
         },
         {
             key: 'discountsSurcharges', title: 'Discounts & Surcharges', store: 'discounts_surcharges', save: 'Save Discount',
-            note: 'Set the discounts and surcharges applied to school fees for a term and batch. Payments > Student Fee offers them: a discount until its cut-off date (Give), a surcharge after it to students who still owe (Apply). Family discounts are not offered yet (brothers and sisters are not linked).',
+            note: 'Set the discounts and surcharges applied to school fees for a term and batch. Payments > Student Fee offers them: a discount until its cut-off date (Give), a surcharge after it to students who still owe (Apply). Family discounts go to the children within From / To child no.: brothers and sisters are linked by a shared parent or guardian phone or email, numbered by admission (1 = the eldest in the college).',
             fields: [
                 // Applies To: the fee it is worked out on (ALL FEES = the whole bill)
                 { name: 'appliesTo', label: 'Applies To', type: 'select', required: true, options: () => ['ALL FEES', ...names('fee_types', 'feeName')] },

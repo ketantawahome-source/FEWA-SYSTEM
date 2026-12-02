@@ -633,6 +633,40 @@ async function schoolOf(db, course) {
     return { school: rows[0] ? rows[0].school : '' };
 }
 
+/* ---------- Families: brothers and sisters ----------
+   Students who share a parent's or guardian's phone number (the last 9 digits) or email address are one family (also
+   through each other: A shares a phone with B, B an email with C). The family's active students are numbered by when
+   they were admitted (1 = the eldest in the college). Used by family discounts (Fee Setup > Discounts & Surcharges, From /
+   To child no.) and by Fee Types "Charge Once Per Family" (only the first child is billed it).
+   Returns a Map: student id -> { childNo, size, members: [{ id, admNo, name, childNo }] } for students in a family of 2 or more. */
+async function familiesOf(db) {
+    const { rows } = await db.query(`SELECT id, adm_no AS "admNo", concat_ws(' ', first_name, middle_name, last_name) AS name, created_at,
+            coalesce(active_student, 'yes') <> 'no' AS active, father_phone, mother_phone, guardian_phone, father_email, mother_email, guardian_email
+        FROM ${T('students')}`);
+    const up = new Map(rows.map(s => [s.id, s.id]));
+    const find = x => { while (up.get(x) !== x) { up.set(x, up.get(up.get(x))); x = up.get(x); } return x; };
+    const owner = new Map();
+    for (const s of rows) {
+        const contacts = [s.father_phone, s.mother_phone, s.guardian_phone].map(p => String(p || '').replace(/\D/g, '')).filter(p => p.length >= 9).map(p => 'p' + p.slice(-9))
+            .concat([s.father_email, s.mother_email, s.guardian_email].map(e => String(e || '').trim().toLowerCase()).filter(e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)).map(e => 'e' + e));
+        for (const c of new Set(contacts)) {
+            if (!owner.has(c)) { owner.set(c, s.id); continue; }
+            const a = find(owner.get(c)), b = find(s.id);
+            if (a !== b) up.set(b, a);
+        }
+    }
+    const groups = new Map();
+    for (const s of rows.filter(r => r.active)) { const k = find(s.id); groups.set(k, [...(groups.get(k) || []), s]); }
+    const out = new Map();
+    for (const list of groups.values()) {
+        if (list.length < 2) continue;
+        list.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')) || String(a.admNo).localeCompare(String(b.admNo)));
+        const members = list.map((s, i) => ({ id: s.id, admNo: s.admNo, name: s.name, childNo: i + 1 }));
+        for (const m of members) out.set(m.id, { childNo: m.childNo, size: members.length, members });
+    }
+    return out;
+}
+
 async function discountsFor(db, studentId) {
     /* What Fee Setup offers this student, for staff to give one by one on Student Fee:
        - Discount Amounts (a discount type for a school, course, batch / academic year, fee and semester);
@@ -647,7 +681,7 @@ async function discountsFor(db, studentId) {
                 coalesce(school, '') AS school, coalesce(batch, '') AS batch, calculated_as AS "calculatedAs", value::float8 AS value FROM ${T('discount_amounts')} ORDER BY discount_type`),
         db.query(`SELECT id, coalesce(setup_type, kind, '') AS "setupType", upper(coalesce(kind, '')) AS kind, coalesce(name, '') AS name, coalesce(course, '') AS course,
                 coalesce(nullif(applies_to, 'ALL FEES'), fee_type, '') AS "feeType", coalesce(period, '') AS period, coalesce(batch, '') AS batch,
-                calculated_as AS "calculatedAs", coalesce(value, 0)::float8 AS value, cut_off_date::text AS "cutOff", from_child AS "fromChild"
+                calculated_as AS "calculatedAs", coalesce(value, 0)::float8 AS value, cut_off_date::text AS "cutOff", from_child::int AS "fromChild", to_child::int AS "toChild"
             FROM ${T('discounts_surcharges')} WHERE upper(coalesce(status, 'ACTIVE')) <> 'INACTIVE' ORDER BY name`),
         db.query(`SELECT id, term, description, amount::float8 AS amount, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS') AS "createdAt" FROM ${T('charges')} WHERE student_id = $1 AND NOT voided`, [student.id]),
         db.query(`SELECT id, receipt_no AS "receiptNo", amount::float8 AS amount, paid_on::text AS "paidOn", allocation, coalesce(receipting_model, 'ACCRUAL') AS model
@@ -666,6 +700,7 @@ async function discountsFor(db, studentId) {
         && (!feeType || same(c.description, feeType))).reduce((s, c) => s + c.amount, 0));
     const termsOf = period => period ? [period] : [...new Set(charges.filter(c => c.amount > 0).map(c => c.term || ''))];
     const out = [];
+    let families = null;
     const offer = (key, kind, name, feeType, term, calculatedAs, value, base, note) => {
         const amount = Math.min(kind === 'discount' ? base : Infinity, round2(calculatedAs === 'PERCENT' ? base * value / 100 : value));
         if (!(amount > 0)) return;
@@ -682,7 +717,15 @@ async function discountsFor(db, studentId) {
         }
     }
     for (const d of setups) {
-        if (!fits(d) || d.fromChild || /family/i.test(d.setupType)) continue;
+        if (!fits(d)) continue;
+        // a family discount: only for the children of a family within From / To child no. (1 = the eldest in the college)
+        const family = d.fromChild || /family/i.test(d.setupType);
+        let familyNote = '';
+        if (family) {
+            const fam = (families || (families = await familiesOf(db))).get(student.id);
+            if (!fam || fam.childNo < (d.fromChild || 1) || (d.toChild && fam.childNo > d.toChild)) continue;
+            familyNote = `child ${fam.childNo} of ${fam.size} in the family`;
+        }
         const surcharge = d.kind === 'SURCHARGE' || /surcharge/i.test(d.setupType);
         if (!surcharge && d.feeType && noDiscount.has(d.feeType.trim().toLowerCase())) continue;
         // early payment discount: until the cut-off date; late payment surcharge: after it
@@ -691,7 +734,7 @@ async function discountsFor(db, studentId) {
             if (surcharge && !((owedIn.get(String(term).toLowerCase()) || 0) > 0)) continue;   // nothing owed: no surcharge
             const base = baseOf(term, d.feeType, !surcharge);
             if (base > 0) offer(d.id, surcharge ? 'surcharge' : 'discount', d.name || d.setupType, d.feeType, term, d.calculatedAs, d.value, base,
-                d.cutOff ? (surcharge ? 'after ' : 'until ') + d.cutOff.split('-').reverse().join('/') : '');
+                [familyNote, d.cutOff ? (surcharge ? 'after ' : 'until ') + d.cutOff.split('-').reverse().join('/') : ''].filter(Boolean).join(', '));
         }
     }
     return out;
@@ -899,6 +942,10 @@ async function postFees(session, body) {
     const client = await getPool().connect();
     try {
         await client.query('BEGIN');
+        // each student's child number in their family (Fee Types "Charge Once Per Family": only child 1 is billed it)
+        const fams = [...(await familiesOf(client))];
+        await client.query(`CREATE TEMP TABLE fewa_family_child (student_id text PRIMARY KEY, child_no int) ON COMMIT DROP`);
+        if (fams.length) await client.query(`INSERT INTO fewa_family_child SELECT * FROM unnest($1::text[], $2::int[])`, [fams.map(f => f[0]), fams.map(f => f[1].childNo)]);
         // the most specific fee structure line of each fee for each student (batch, group, cohort: structureForStudents)
         const { rows } = await client.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by)
             SELECT 'chg-' || gen_random_uuid()::text, s.id, s.adm_no, f.term, f.item, f.amount, 'structure', $3
@@ -919,6 +966,9 @@ async function postFees(session, body) {
                         SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided AND lower(c.description) = lower(f.item)
                             AND lower(coalesce(c.term, '')) <> lower(f.term)
                             AND ceil(coalesce(substring(c.term FROM '[0-9]+')::int, 0) / 3.0) = ceil(coalesce(substring(f.term FROM '[0-9]+')::int, 0) / 3.0)))
+                    -- "Charge Once Per Family": only the first child of a family (brothers and sisters: familiesOf) is billed it
+                    AND NOT (upper(coalesce(ft.charge_once_per_family, 'N')) LIKE 'Y%'
+                        AND coalesce((SELECT fc.child_no FROM fewa_family_child fc WHERE fc.student_id = s.id), 1) > 1)
                     -- "Continuing Students Only": not for a new student (one not yet billed by the fee structure in another semester)
                     AND NOT (upper(coalesce(ft.continuing_only, 'N')) LIKE 'Y%' AND NOT EXISTS (
                         SELECT 1 FROM ${T('charges')} c WHERE c.student_id = s.id AND NOT c.voided AND c.source = 'structure'
@@ -1014,6 +1064,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
         if (a === 'invoice') return send(res, 200, await invoiceByNo(db, query.get('no')));
         if (a === 'report-choices') return send(res, 200, await reportChoices(db));
         if (a === 'controls') return send(res, 200, await financeControls());
+        if (a === 'family' && b) return send(res, 200, (await familiesOf(db)).get(b) || null);
         /* Reports > Finance Reports (finance-reports.js) */
         // Debtor Listing As At: each student's charged, paid and balance counting only what happened up to that date
         if (a === 'debtors') {

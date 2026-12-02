@@ -223,6 +223,7 @@
         state.statement = await call('GET', '/student/' + encodeURIComponent(id));
         state.student = state.statement.student;
         state.discounts = await call('GET', '/discounts/' + encodeURIComponent(id)).catch(() => []);   // Fee Setup > Discount Amounts
+        state.family = await call('GET', '/family/' + encodeURIComponent(id)).catch(() => null);        // brothers and sisters
         return state.statement;
     }
 
@@ -405,7 +406,10 @@
         if (!st) return '';
         return `<div class="fin-card"><div><b>${esc(st.student.admNo)}</b> - ${esc(st.student.name)}<br><small>${esc(st.student.course || '')}</small></div>
             <div>Charged ${kes(st.charged)} &middot; Paid ${kes(st.paid)}<br>${balanceText(st.balance)}</div>
-            <button type="button" class="btn-secondary btn-small" data-act="open-statement" data-id="${esc(st.student.id)}">Statement</button></div>`;
+            <button type="button" class="btn-secondary btn-small" data-act="open-statement" data-id="${esc(st.student.id)}">Statement</button>
+            ${state.family && state.family.members.some(m => m.id === st.student.id) ? `<div class="fin-family"><b>Family:</b> child ${state.family.childNo} of ${state.family.size}
+                <small>(linked by a shared parent or guardian phone or email)</small> &middot; ${state.family.members.filter(m => m.id !== st.student.id)
+                .map(m => `${esc(m.name)} (${esc(m.admNo)}, child ${m.childNo})`).join(', ')}</div>` : ''}</div>`;
     }
 
     async function submitPayment(form) {
