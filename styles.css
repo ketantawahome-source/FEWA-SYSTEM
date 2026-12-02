@@ -6895,3 +6895,4 @@ tr.stamp-old td { color: #9a8fae; }
 /* Payments > Structure amounts: saved = green, typed but not saved yet = amber (owner, 2026-12-02) */
 .fin-grid input.fin-amt-saved { background: #e8f5e9; border-color: #8fd0a0; color: #146c2e; font-weight: 700; }
 .fin-grid input.fin-amt-changed { background: #fff6e0; border-color: #e0b45b; color: #7a4b00; font-weight: 700; }
+.fin-grid input.fin-amt-blank { background: #f1f6f2; border-color: #c3dcc9; }

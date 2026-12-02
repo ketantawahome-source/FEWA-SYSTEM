@@ -1110,8 +1110,10 @@
               ${g ? `<div class="table-wrap"><table class="data-table fin-table fin-grid"><thead><tr><th>Fee</th>${g.terms.map((t, i) => `<th class="fin-num">Period ${i + 1}<br><small>${esc(t)}</small></th>`).join('')}<th>Income Class</th></tr></thead><tbody>
                 ${g.fees.map((f, r) => `<tr data-fee="${esc(f.name)}"><td>${esc(f.name)}${f.old ? ' <small>(not a Fee Type)</small>' : ''}</td>
                     ${g.terms.map(t => { const v = g.amounts[f.name] && g.amounts[f.name][t] != null ? g.amounts[f.name][t] : '';
-                        // saved amounts are green; an amount typed but not saved yet turns amber (owner, 2026-12-02)
-                        return `<td><input type="number" min="0" step="0.01" data-term="${esc(t)}" data-saved="${esc(v)}" class="fin-amt${v !== '' ? ' fin-amt-saved' : ''}" value="${v}"${mayStructure() ? '' : ' disabled'}></td>`; }).join('')}
+                        // saved amounts are green; an amount typed but not saved yet turns amber; right after a save the empty
+                        // boxes (not charged) turn light grey-green to show they were saved empty too (owner, 2026-12-02)
+                        const blank = v === '' && !!state.gridSaved;
+                        return `<td><input type="number" min="0" step="0.01" data-term="${esc(t)}" data-saved="${esc(v)}"${blank ? ' data-blank="1"' : ''} class="fin-amt${v !== '' ? ' fin-amt-saved' : blank ? ' fin-amt-blank' : ''}" value="${v}"${mayStructure() ? '' : ' disabled'}></td>`; }).join('')}
                     <td><select data-class${can('finance', 'setup') && !f.old ? '' : ' disabled'}>${g.incomeClasses.map(c => `<option${(f.incomeClass || 'DEFAULT').toUpperCase() === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select></td></tr>`).join('')
                     || `<tr><td colspan="${g.terms.length + 2}">No Fee Types yet: add them in Fee Setup &gt; Fee Types.</td></tr>`}
                 </tbody><tfoot><tr><th>Total</th>${g.terms.map(t => `<th class="fin-num" data-total="${esc(t)}"></th>`).join('')}<th></th></tr></tfoot></table></div>
@@ -1967,6 +1969,7 @@
                 const same = now === was || (now !== '' && was !== '' && Number(now) === Number(was));
                 amount.classList.toggle('fin-amt-saved', same && now !== '');
                 amount.classList.toggle('fin-amt-changed', !same);
+                amount.classList.toggle('fin-amt-blank', same && now === '' && !!amount.dataset.blank);
             }
         });
         app().addEventListener('submit', event => {
