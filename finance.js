@@ -1222,7 +1222,7 @@
         const filled = rows.filter(r => Object.values(r.amounts).some(v => v !== '')).length;
         const sc = state.gridScope || {};
         if (!await fewaConfirm(`Save the fee structure of ${g.course} (${g.terms.join(', ')})${scopeText(sc) ? ' for ' + scopeText(sc) : ' for everyone'}: ${filled} fee${filled === 1 ? '' : 's'} with amounts?` +
-            (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.map(v => { const [c, y] = v.split('|'); return isShort(c) ? c : 'YEAR ' + y + ' - ' + c; }).join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Fees already posted to students stay as they are.')) return;
+            (replicateFor.length ? `\n\nThe same amounts are also saved for: ${replicateFor.map(v => { const [c, y] = v.split('|'); return isShort(c) ? c : 'YEAR ' + y + ' - ' + c; }).join(', ')}.` : '') + '\n\nAmounts replace the current structure; empty boxes are taken off. Students already billed for these periods are updated to the new amounts (the old charge is reversed and the new one posted).')) return;
         try {
             const r = await call('PUT', '/fee-grid', { course: g.course, year: state.gridYear, short: g.terms.length === 1, rows, replicateFor, ...sc });
             const short = g.terms.length === 1;
@@ -1231,7 +1231,8 @@
                 sc.cohort && 'cohort ' + sc.cohort, sc.cohortFilter && sc.cohortFilter.toLowerCase()].filter(Boolean).join(', ') || 'everyone';
             state.gridSaved = `Fee structure saved: ${filled} fee${filled === 1 ? '' : 's'} with an amount for ${short ? g.course : 'YEAR ' + state.gridYear + ' - ' + g.course}, ${who}, ${periods}.` +
                 (replicateFor.length ? ` Also saved for ${replicateFor.length} other class${replicateFor.length === 1 ? '' : 'es'}.` : '') +
-                (r.removed ? ` ${r.removed} amount${r.removed === 1 ? '' : 's'} taken off.` : '');
+                (r.removed ? ` ${r.removed} amount${r.removed === 1 ? '' : 's'} taken off.` : '') +
+                (r.rebilled ? ` ${r.rebilled} student${r.rebilled === 1 ? '' : 's'} already billed now owe${r.rebilled === 1 ? 's' : ''} the new amounts.` : '');
             await loadGrid(true);
             const box = document.querySelector('.fin-saved-box');
             if (box) box.scrollIntoView({ behavior: 'smooth', block: 'center' });

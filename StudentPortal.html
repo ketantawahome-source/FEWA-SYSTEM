@@ -15,7 +15,7 @@
     <script src="school-data.js"></script>
     <script src="notify.js"></script>
     <script>requireStudentLogin();</script>
-    <link rel="stylesheet" href="styles.css?v=20261202d">
+    <link rel="stylesheet" href="styles.css?v=20261202e">
     <style>
         /* Unit Registration (online) */
         .reg-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
@@ -132,6 +132,32 @@
         const shortDate = iso => iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '';
         const METHOD_NAMES = { MPESA: 'M-Pesa', BANK: 'Bank', CASH: 'Cash', CHEQUE: 'Cheque' };
  
+        /* Fee Statement (owner's example, 2026-12-02): Posting Date, Ref #, Description, Debit Amount, Credit Amount, Running
+           Balance, oldest first, with Print Fee Statement on top. Fees billed (invoices) and receipts show here as soon as the
+           accounts office posts them: the statement is read again each time this page is opened. A reversed entry is left out
+           (a changed fee shows only its new amount). Ref # = the invoice (INV-<AdmNo>-S<semester>) or the receipt number. */
+        const semesterOf = term => Number((String(term || '').match(/(\d+)/) || [])[1]) || 1;
+        function statementLines() {
+            const f = feeStatement;
+            return [...f.charges.map(c => ({ at: c.createdAt, ref: c.amount < 0 ? 'CR-' + String(c.id).slice(-6).toUpperCase() : `INV-${student.admNo}-S${semesterOf(c.term)}`,
+                    text: c.amount < 0 ? `${c.description}${c.term ? ' ' + c.term : ''} (credit)` : `Fees for ${c.description}${c.term ? ' - ' + c.term : ''}`,
+                    debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0 })),
+                // (a Cash Basis receipt is income for one fee, not a fee payment: it is not on the fee statement)
+                ...f.payments.filter(p => p.receiptingModel !== 'CASH').map(p => ({ at: p.paidOn, ref: p.receiptNo,
+                    text: `${METHOD_NAMES[p.method] || p.method}${p.reference ? ' ' + p.reference : ''} - Payment`, debit: 0, credit: p.amount }))]
+                .sort((a, b) => String(a.at).slice(0, 10).localeCompare(String(b.at).slice(0, 10)) || (b.debit - a.debit));
+        }
+        const amount2 = n => Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        function statementTable() {
+            let running = 0;
+            return `<table class="data-table fee-statement-table"><thead><tr><th>Posting Date</th><th>Ref #</th><th>Description</th>
+                    <th class="num">Debit Amount</th><th class="num">Credit Amount</th><th class="num">Running Balance</th></tr></thead><tbody>
+                ${statementLines().map(l => { running = Math.round((running + l.debit - l.credit) * 100) / 100; return `<tr><td>${shortDate(l.at)}</td>
+                    <td>${escapeHtml(l.ref || '')}</td><td>${escapeHtml(l.text)}</td><td class="num">${amount2(l.debit)}</td>
+                    <td class="num">${amount2(l.credit)}</td><td class="num">${amount2(running)}</td></tr>`; }).join('')}
+                </tbody><tfoot><tr><th colspan="3">Totals</th><th class="num">${amount2(feeStatement.charged)}</th><th class="num">${amount2(feeStatement.paid)}</th>
+                    <th class="num">${amount2(feeStatement.balance)}</th></tr></tfoot></table>`;
+        }
         function feesHtml() {
             const f = feeStatement;
             if (!f) return '<p class="empty-state">Your fee statement could not be loaded. Please try again later or ask the college accounts office.</p>';
@@ -139,22 +165,28 @@
                 return '<p class="empty-state">No fee records yet. Ask the college accounts office for your fee statement.</p>' + payHow();
             }
             const standing = f.balance > 0 ? `You owe <b>${money(f.balance)}</b>.` : f.balance < 0 ? `You have paid <b>${money(-f.balance)}</b> in advance.` : 'Your fees are fully paid.';
-            const lines = [...f.charges.map(c => ({ at: c.createdAt, text: c.description + (c.term ? ` (${c.term})` : ''), debit: c.amount > 0 ? c.amount : 0, credit: c.amount < 0 ? -c.amount : 0 })),
-                // (a Cash Basis receipt is income for one fee, not a fee payment: it is not on the fee statement)
-                ...f.payments.filter(p => p.receiptingModel !== 'CASH').map(p => ({ at: p.paidOn, text: `Payment ${p.receiptNo} - ${METHOD_NAMES[p.method] || p.method}${p.reference ? ' (' + p.reference + ')' : ''}`, debit: 0, credit: p.amount }))]
-                .sort((a, b) => String(a.at).localeCompare(String(b.at)));
-            let running = 0;
-            return `<dl class="detail-grid">
-                    <div><dt>Total Charged</dt><dd>${money(f.charged)}</dd></div><div><dt>Total Paid</dt><dd>${money(f.paid)}</dd></div>
-                    <div><dt>Balance</dt><dd>${money(f.balance)}</dd></div></dl>
-                <p>${standing}</p>
-                <div class="table-wrap"><table class="data-table"><thead><tr><th>Date</th><th>Details</th><th>Charged</th><th>Paid</th><th>Balance</th></tr></thead><tbody>
-                ${lines.map(l => { running = Math.round((running + l.debit - l.credit) * 100) / 100; return `<tr><td>${shortDate(l.at)}</td><td>${escapeHtml(l.text)}</td>
-                    <td>${l.debit ? money(l.debit) : ''}</td><td>${l.credit ? money(l.credit) : ''}</td><td>${money(running)}</td></tr>`; }).join('')}
-                </tbody></table></div>${payHow()}
-                <div class="enquiry-actions"><button type="button" onclick="window.print()">Print Statement</button></div>`;
+            return `<div class="fee-statement-top"><button type="button" class="fee-statement-print" onclick="printFeeStatement()">Print Fee Statement</button>
+                    <span>${standing} <small>(a running balance above 0 is owed; below 0 is paid in advance)</small></span></div>
+                <div class="table-wrap">${statementTable()}</div>${payHow()}`;
         }
- 
+        // Print Fee Statement: a print window with the college name, the student and the statement only (no file is saved)
+        function printFeeStatement() {
+            const w = window.open('', '_blank');
+            if (!w) return alert('Allow pop-ups for this site to print the statement.');
+            const college = portalCollegeName || 'FEWA Beauty & Fashion College';
+            w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Fee Statement - ${escapeHtml(student.admNo)}</title><style>
+                body{font-family:Arial,sans-serif;margin:24px;color:#222} h1{font-size:20px;margin:0;color:#31184d} h2{font-size:15px;margin:4px 0 14px;color:#800020}
+                p{margin:2px 0 12px;font-size:13px} table{width:100%;border-collapse:collapse;font-size:12px} th{background:#000;color:#fff;text-align:left;padding:8px}
+                td{padding:7px 8px;border-bottom:1px solid #ddd} tbody tr:nth-child(odd){background:#f1f4f8} .num{text-align:right} tfoot th{background:#eee;color:#000}
+                </style></head><body><h1>${escapeHtml(college)}</h1><h2>FEE STATEMENT</h2>
+                <p><b>${escapeHtml(student.admNo)}</b> - ${escapeHtml(fullName(student))}
+                ${student.admissionCourse ? ' - ' + escapeHtml(student.admissionCourse) : ''}<br>Printed ${new Date().toLocaleString('en-GB')}</p>
+                ${statementTable()}</body></html>`);
+            w.document.close();
+            w.focus();
+            setTimeout(() => w.print(), 300);
+        }
+
         // How to pay: the college's M-Pesa and bank details (Settings > Fee Payment Details)
         function payHow() {
             const d = feePayDetails || {};
@@ -173,6 +205,7 @@
             if (!banks.length && d.bankAccountNo) parts.push(bankLine(d.bankName, d.bankBranch, d.bankAccountName, d.bankAccountNo, ''));
             return parts.length ? `<div class="report-subtitle">How to Pay</div><p>${parts.join('<br>')}</p><p><small>Quote your AdmNo <b>${escapeHtml(student.admNo)}</b> as the reference. Payments appear here once the accounts office has recorded them.</small></p>` : '';
         }
+        let portalCollegeName = '';   // Settings > Organisation (Print Fee Statement)
         let documentFiles = [];
         let portalTab = 'profile';
 
@@ -243,6 +276,12 @@
             document.querySelector('.enquiry-main').scrollTop = 0;
             if (key === 'password') document.getElementById('spNew').focus();
             if (key === 'registration' && regState && !regState.open) registrationClosedNotice();
+            // the latest fees billed and receipts, straight from the accounts office
+            if (key === 'fees') api('GET', '/finance/my-statement').then(f => {
+                feeStatement = f;
+                const panel = document.querySelector('[data-portal-panel="fees"]');
+                if (panel && portalTab === 'fees') panel.innerHTML = box(null, feesHtml());
+            }).catch(() => { });
         }
 
         /* The user menu at the top right: photo, name and ▾; opens Profile / Logout */
@@ -777,6 +816,7 @@
 
             const settings = await readAll('settings');
             const org = settings.find(s => s.key === 'organization');
+            portalCollegeName = (org && org.collegeName) || portalCollegeName;
             // The college name as in the staff sidebar: the first word large, the rest below it
             if (org && org.collegeName) {
                 const [first, ...rest] = org.collegeName.trim().split(/\s+/);

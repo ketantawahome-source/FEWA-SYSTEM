@@ -821,6 +821,44 @@ async function feeGrid(db, course, year, short, scope = scopeOf({})) {
 }
 
 // Saves one class's grid (and the same amounts for each course in "Replicate for"); returns what changed
+/* Students already billed follow the fee structure (owner, 2026-12-02: the Student Portal still showed the old amount after the
+   fee structure was changed, and Bill students said "nothing pending"). For one course and period (and one student when given):
+   each charge posted from the fee structure (source structure, not reversed) whose amount is no longer the student's fee
+   structure amount (their most specific line: structureForStudents) is reversed with the reason, and the new amount posted in
+   its place; a fee taken off the structure is reversed. Charges are never edited in place, so Edited Transactions shows every
+   change. Hand-typed charges, debit / credit notes and list charges are not touched.
+   Returns the lines changed: { studentId, admNo, fee, amount (new, 0 = taken off), old }. */
+async function rebillStructure(client, session, course, term, studentId = '') {
+    const { rows } = await client.query(`SELECT c.id, c.student_id, c.adm_no, c.term, c.description, c.amount::float8 AS amount, w.amount::float8 AS "newAmount"
+        FROM ${T('charges')} c JOIN ${T('students')} s ON s.id = c.student_id
+        LEFT JOIN (${structureForStudents('$2', 'lower(s.admission_course) = lower($1)')}) w ON w.student_id = c.student_id AND lower(w.item) = lower(c.description)
+        WHERE c.source = 'structure' AND NOT c.voided AND lower(coalesce(c.term, '')) = lower($2) AND lower(s.admission_course) = lower($1)
+          AND ($3 = '' OR c.student_id = $3) AND (w.amount IS NULL OR w.amount <> c.amount)`, [course, term, studentId || '']);
+    const who = session.account.username;
+    for (const c of rows) {
+        const reason = c.newAmount == null ? 'Fee taken off the fee structure' : `Fee structure changed from KES ${c.amount} to KES ${c.newAmount}`;
+        await client.query(`UPDATE ${T('charges')} SET voided = true, void_reason = $2, voided_at = now(), voided_by = $3 WHERE id = $1`, [c.id, reason, who]);
+        if (c.newAmount > 0) await client.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by, reason)
+            VALUES ('chg-' || gen_random_uuid()::text, $1, $2, $3, $4, $5, 'structure', $6, $7)`, [c.student_id, c.adm_no, c.term, c.description, c.newAmount, who, reason]);
+    }
+    return rows.map(c => ({ studentId: c.student_id, admNo: c.adm_no, fee: c.description, amount: c.newAmount || 0, old: c.amount }));
+}
+
+// rebillStructure in a transaction of its own (one fee item changed or removed on the View Fee Structure list)
+async function rebillOne(session, course, term) {
+    const client = await getPool().connect();
+    try {
+        await client.query('BEGIN');
+        await rebillStructure(client, session, course, term);
+        await client.query('COMMIT');
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => { });
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 async function saveFeeGrid(session, body) {
     const db = getPool();
     const course = text(body.course, 'The course', { required: true, max: 200 });
@@ -837,6 +875,7 @@ async function saveFeeGrid(session, body) {
     const types = await feeTypeNames(db, '');
     const mayClass = await staffCan(session, 'finance.setup');
     let added = 0, changedCount = 0, removed = 0, classes = 0;
+    const rebilled = new Set();
     const client = await db.connect();
     try {
         await client.query('BEGIN');
@@ -873,6 +912,10 @@ async function saveFeeGrid(session, body) {
                     WHERE lower(trim(fee_name)) = lower(trim($1)) AND upper(coalesce(income_class, '')) IS DISTINCT FROM $2`, [fee.name, cls, session.account.username])).rowCount;
             }
         }
+        // students already billed for these periods now owe the new amounts
+        if (added || changedCount || removed) {
+            for (const target of targets) for (const term of target.terms) (await rebillStructure(client, session, target.course, term)).forEach(l => rebilled.add(l.studentId));
+        }
         await client.query('COMMIT');
     } catch (err) {
         await client.query('ROLLBACK').catch(() => { });
@@ -880,7 +923,7 @@ async function saveFeeGrid(session, body) {
     } finally {
         client.release();
     }
-    return { added, changed: changedCount, removed, classes, courses: targets.map(t => `${t.course} (${t.terms.join(', ')})`) };
+    return { added, changed: changedCount, removed, classes, rebilled: rebilled.size, courses: targets.map(t => `${t.course} (${t.terms.join(', ')})`) };
 }
 
 /* Upload fee structures from Excel: one fee per row { line, course, fee, period, amount }; the amounts replace the class's
@@ -946,6 +989,11 @@ async function postFees(session, body) {
         const fams = [...(await familiesOf(client))];
         await client.query(`CREATE TEMP TABLE fewa_family_child (student_id text PRIMARY KEY, child_no int) ON COMMIT DROP`);
         if (fams.length) await client.query(`INSERT INTO fewa_family_child SELECT * FROM unnest($1::text[], $2::int[])`, [fams.map(f => f[0]), fams.map(f => f[1].childNo)]);
+        /* students already billed whose fee structure changed since: the old charge is reversed and the new amount posted
+           (rebillStructure), so billing again after changing the fee structure invoices the change */
+        const { rows: courseRows } = await client.query(`SELECT DISTINCT course FROM ${T('fee_structure')} WHERE lower(term) = lower($1) AND ($2 = '' OR lower(course) = lower($2))`, [term, course]);
+        const rebilled = [];
+        for (const c of courseRows) rebilled.push(...await rebillStructure(client, session, c.course, term, text(body.studentId, 'The student', { max: 100 })));
         // the most specific fee structure line of each fee for each student (batch, group, cohort: structureForStudents)
         const { rows } = await client.query(`INSERT INTO ${T('charges')} (id, student_id, adm_no, term, description, amount, source, created_by)
             SELECT 'chg-' || gen_random_uuid()::text, s.id, s.adm_no, f.term, f.item, f.amount, 'structure', $3
@@ -997,6 +1045,9 @@ async function postFees(session, body) {
             RETURNING student_id, adm_no, description, amount::float8 AS amount`,
             [term, course, session.account.username, text(body.batch, 'The batch', { max: 200 }), text(body.studentId, 'The student', { max: 100 })]);
         rows.push(...listRows);
+        // the changed fees count as billed: the difference is what the student now owes more (or less)
+        rows.push(...rebilled.map(l => ({ student_id: l.studentId, adm_no: l.admNo, description: l.amount ? `${l.fee} (changed from KES ${l.old})` : `${l.fee} (taken off, was KES ${l.old})`,
+            amount: round2(l.amount - l.old) })));
         // names and courses for the lines (the posting report PDF after billing, owner 2026-12-02)
         const ids = [...new Set(rows.map(r => r.student_id))];
         const names = new Map(ids.length ? (await client.query(`SELECT id, concat_ws(' ', first_name, middle_name, last_name) AS name, admission_course AS course
@@ -1195,7 +1246,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
     if (method === 'PUT' && a === 'fee-grid') {
         await need(session, 'finance.structure');
         const result = await saveFeeGrid(session, await readBody(req).then(v => (v && typeof v === 'object' ? v : {})));
-        changed(['fee_structure', 'fee_types']);
+        changed(['fee_structure', 'fee_types', 'charges']);
         return send(res, 200, result);
     }
     if (method === 'POST' && a === 'fee-structure-upload') {
@@ -1275,7 +1326,7 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             return send(res, 200, result);
         } else if (method === 'PUT' && a === 'fee-structure' && b) {
             const fields = await feeItemFields(await body());
-            const { rows: [row] } = await db.query(`SELECT course, item FROM ${T('fee_structure')} WHERE id = $1`, [b]);
+            const { rows: [row] } = await db.query(`SELECT course, term, item FROM ${T('fee_structure')} WHERE id = $1`, [b]);
             if (!row) throw problem('That fee item was not found.', 404);
             const amount = fields.amount;
             // Renaming must still give a Fee Type; changing only the amount of an older free-typed item is allowed
@@ -1283,16 +1334,18 @@ export async function handleFinanceRequest(req, res, session, [a, b, c]) {
             try {
                 const { rowCount } = await db.query(`UPDATE ${T('fee_structure')} SET item = $2, amount = $3 WHERE id = $1`, [b, item, amount]);
                 if (!rowCount) throw problem('That fee item was not found.', 404);
+                await rebillOne(session, row.course, row.term);
             } catch (err) {
                 if (err.code === '23505') throw problem(`${item} is already in this course and term.`, 409);
                 throw err;
             }
         } else if (method === 'DELETE' && a === 'fee-structure' && b) {
-            await db.query(`DELETE FROM ${T('fee_structure')} WHERE id = $1`, [b]);
+            const { rows: [row] } = await db.query(`DELETE FROM ${T('fee_structure')} WHERE id = $1 RETURNING course, term`, [b]);
+            if (row) await rebillOne(session, row.course, row.term);
         } else {
             return send(res, 404, { error: 'Unknown request' });
         }
-        changed(['fee_structure']);
+        changed(['fee_structure', 'charges']);
         return send(res, 200, { ok: true });
     }
     send(res, 404, { error: 'Unknown request' });
