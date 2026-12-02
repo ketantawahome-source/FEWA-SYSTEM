@@ -14,6 +14,10 @@
     <script src="backup.js?v=20261104f"></script>
     <script src="school-data.js"></script>
     <script src="notify.js"></script>
+    <!-- Print Course Statement: a PDF in a pop-up (report-pdf.js showReportPdf) -->
+    <script src="vendor/jspdf.umd.min.js" defer></script>
+    <script src="vendor/jspdf.plugin.autotable.min.js" defer></script>
+    <script src="report-pdf.js?v=20261201a" defer></script>
     <script>requireStudentLogin();</script>
     <link rel="stylesheet" href="styles.css?v=20261202g">
     <style>
@@ -599,29 +603,62 @@
             } catch (err) { portalNotice('REQUIRED', 'The proforma invoice could not be shown: ' + escapeHtml(err.message)); }
         }
         // The units registered (this period, else all), in a print window: nothing is saved as a file
+        /* Print Course Statement (owner's example, 2026-12-02): a PDF in a pop-up (download or print it there) - the college
+           logo and name, OFFICE OF THE REGISTRAR, STUDENT COURSE STATEMENT; Semester, School, Course, Reg. No, Name; the units
+           with their titles and credit hours and the total; signature lines and a stamp box. The period shown: the open one
+           when units are registered in it, otherwise the latest period the student registered for. */
         function regPrintStatement() {
+            if (!window.jspdf || !window.jspdf.jsPDF || typeof showReportPdf !== 'function') return alert('The PDF maker is still loading. Try again in a moment.');
             const st = regState || {};
-            const rows = (st.open && st.units ? st.units.filter(u => u.registered) : []);
-            const list = rows.length ? rows.map(u => [st.termLabel, u.code, u.title, u.creditHours])
-                : myUnits.map(r => { const u = unitList.find(x => String(x.code).toUpperCase() === String(r.unitCode).toUpperCase()) || {};
-                    return [r.term, r.unitCode, u.title || '', u.creditHours ?? '']; });
-            const w = window.open('', '_blank', 'width=820,height=900');
-            if (!w) return alert('Allow pop-up windows for this site to print.');
-            const e = escapeHtml;
-            w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Course Statement</title>
-                <style>body{font-family:Arial,sans-serif;margin:28px;color:#222}h1{font-size:20px;margin:0}h2{font-size:15px;margin:4px 0 18px;font-weight:normal}
-                table{width:100%;border-collapse:collapse;font-size:13px}th,td{border:1px solid #bbb;padding:6px 8px;text-align:left}th{background:#eee}
-                .info{font-size:13px;margin-bottom:14px;line-height:1.6}.foot{margin-top:28px;font-size:12px;color:#666}</style></head><body>
-                <h1>${e(document.querySelector('#spCollege') ? document.querySelector('#spCollege').innerText.replace(/\s+/g, ' ') : 'FEWA')}</h1>
-                <h2>Course Statement - registered units</h2>
-                <div class="info"><b>Name:</b> ${e(fullName(student))}<br><b>Reg. No:</b> ${e(student.admNo)}<br><b>Course:</b> ${e(student.admissionCourse || '')}<br>
-                <b>Period:</b> ${e(rows.length ? st.termLabel : 'All periods')}<br><b>Printed:</b> ${e(new Date().toLocaleString('en-GB'))}</div>
-                <table><thead><tr><th>Period</th><th>Unit</th><th>Unit Name</th><th>Credit Hours</th></tr></thead><tbody>
-                ${list.length ? list.map(r => `<tr>${r.map(v => `<td>${e(v)}</td>`).join('')}</tr>`).join('') : '<tr><td colspan="4">No units registered yet.</td></tr>'}
-                </tbody></table><div class="foot">Student Portal</div></body></html>`);
-            w.document.close();
-            w.focus();
-            setTimeout(() => w.print(), 300);
+            const terms = [...new Set(myUnits.map(r => r.term).filter(Boolean))].sort((x, y) => String(y).localeCompare(String(x), undefined, { numeric: true }));
+            const term = st.term && myUnits.some(r => r.term === st.term) ? st.term : terms[0] || '';
+            const rows = myUnits.filter(r => r.term === term).map(r => {
+                const u = unitList.find(x => String(x.code).toUpperCase() === String(r.unitCode).toUpperCase()) || {};
+                return [String(r.unitCode || ''), u.title || '', u.creditHours ?? ''];
+            }).sort((x, y) => x[0].localeCompare(y[0], undefined, { numeric: true }));
+            const total = rows.reduce((t, r) => t + (Number(r[2]) || 0), 0);
+            const { jsPDF } = window.jspdf;
+            const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+            const M = 22, W = doc.internal.pageSize.getWidth();
+            const college = portalCollegeName || 'FEWA Beauty & Fashion College';
+            // the logo of the sidebar (Settings > Organisation), when it can be read
+            const logo = typeof pdfImage === 'function' ? pdfImage(document.querySelector('.sp-logo')) : null;
+            let x = M;
+            if (logo) { const h = 16, w = Math.min(34, h * logo.ratio); doc.addImage(logo.data, 'JPEG', M, 14, w, h); x = M + w + 6; }
+            doc.setFont('times', 'bold'); doc.setFontSize(12); doc.text(college.toUpperCase(), x, 19);
+            doc.setFont('times', 'normal'); doc.setFontSize(10); doc.text('OFFICE OF THE REGISTRAR', x, 25);
+            doc.setFont('times', 'bold'); doc.text('STUDENT COURSE STATEMENT', x, 31);
+            doc.setLineWidth(0.3); doc.line(x, 32, x + doc.getTextWidth('STUDENT COURSE STATEMENT'), 32);
+            let y = 44;
+            const field = (label, value, gap = 7) => {
+                doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.text(label + ' :', M, y);
+                doc.setFont('helvetica', 'normal'); doc.text(String(value || '-'), M + doc.getTextWidth(label + ' : ') + 1, y); y += gap;
+            };
+            field('Semester', st.short ? `${courseLength(myCourse)} (whole course)` : (term || '-'), 10);
+            field('School', (myCourse && myCourse.institute) || '-');
+            field('Course', student.admissionCourse || '-');
+            field('Reg. No', student.admNo);
+            field('Name', fullName(student).toUpperCase(), 5);
+            doc.autoTable({ startY: y, margin: { left: M, right: M + 30 }, theme: 'grid',
+                head: [['UNIT', 'TITLE', 'CREDIT HOURS']], body: rows.length ? rows : [['', 'No units registered yet.', '']],
+                foot: [[{ content: 'TOTAL CREDIT HOURS', colSpan: 2, styles: { halign: 'right' } }, { content: String(total), styles: { halign: 'right' } }]],
+                styles: { font: 'helvetica', fontSize: 9, textColor: 20, lineColor: 20, lineWidth: 0.25, cellPadding: 1.6 },
+                headStyles: { font: 'times', fillColor: [255, 255, 255], textColor: 20, fontStyle: 'bold', fontSize: 8.5 },
+                footStyles: { font: 'times', fillColor: [255, 255, 255], textColor: 20, fontStyle: 'bold', fontSize: 8.5 },
+                columnStyles: { 0: { cellWidth: 28 }, 2: { cellWidth: 24, halign: 'right' } } });
+            y = doc.lastAutoTable.finalY + 14;
+            const sign = label => {
+                doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.text(label, M, y);
+                const from = M + doc.getTextWidth(label) + 1;
+                doc.setFont('helvetica', 'normal'); doc.text('.'.repeat(Math.max(10, Math.floor((M + 94 - from) / doc.getTextWidth('.')))), from, y);
+                doc.text('Date' + '.'.repeat(Math.floor(40 / doc.getTextWidth('.'))), M + 98, y); y += 13;
+            };
+            sign('Student Signature'); sign('Course Leader'); sign('Registrar / Principal');
+            doc.setFont('helvetica', 'bold'); doc.setFontSize(9); doc.text('Stamp', M + 96, y);
+            doc.rect(M + 96, y + 2, 42, 32);
+            doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5); doc.setTextColor(120);
+            doc.text('Printed ' + new Date().toLocaleString('en-GB') + ' from the Student Portal', M, doc.internal.pageSize.getHeight() - 10);
+            showReportPdf('Course Statement - ' + student.admNo, doc);
         }
         let myUnits = [], unitList = [], myCourse = null;
         /* A short course (Settings > Courses: Has Short Courses YES, or 6 months or less) has no semesters and no batch:
