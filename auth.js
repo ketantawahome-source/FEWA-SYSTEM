@@ -1161,9 +1161,11 @@ function showRefreshBar(refresh) {
     }
     function pause(now) {
         paused = true;
+        const loggedOut = !who(now);
+        // Logged out (in another tab, automatically, or the login ended): straight to the login page, no message (owner, 2026-12-02)
+        if (loggedOut) { location.replace('login.html'); return; }
         const box = document.createElement('div');
         box.className = 'tab-guard';
-        const loggedOut = !who(now);
         const other = now.kind === 'staff' ? (now.username || 'another staff member') : 'another student';
         box.innerHTML = `<div class="tab-guard-box" role="alertdialog" aria-modal="true">
             <div class="tab-guard-title">${loggedOut ? 'You were logged out in another tab' : 'Someone else logged in, in another tab'}</div>
