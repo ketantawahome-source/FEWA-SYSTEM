@@ -443,10 +443,10 @@
             const payment = await call('POST', '/payment', isProspect() ? { ...data, payerType: 'prospect', applicationId: person.id }
                 : { ...data, payerType: 'student', studentId: person.id });
             showToast(`Receipt ${payment.receiptNo} saved.`);
+            showReceipt(payment);   // the receipt pops up at once (print or download it); the form reloads behind it
             if (isProspect()) state.prospect = await call('GET', '/prospect/' + encodeURIComponent(person.id));
             else await loadStudent(person.id);
             await show('receipt');
-            showReceipt(payment);
         } catch (err) { fail(err); }
         button.disabled = false;
     }
@@ -1559,12 +1559,15 @@
 
     /* ---------- Receipt and statement printing ---------- */
     // stamp: { doc: 'receipt' | 'statement', docDate, final } adds the signature and school stamp (Settings > Stamp and Signatures)
-    function overlay(html, stamp) {
+    // opts: { slip: true } a small receipt slip; { download: fn } adds Download PDF
+    function overlay(html, stamp, opts = {}) {
         closeOverlay();
         const box = document.createElement('div');
         box.id = 'finOverlay';
-        box.innerHTML = `<div class="fin-paper"><div class="fin-paper-bar no-print">
-            <button type="button" class="btn-submit" data-act="print">Print</button><button type="button" class="btn-secondary" data-act="close-overlay">Close</button></div>${html}</div>`;
+        box.innerHTML = `<div class="fin-paper${opts.slip ? ' fin-slip' : ''}"><div class="fin-paper-bar no-print">
+            <button type="button" class="btn-submit" data-act="print">Print</button>${opts.download ? '<button type="button" class="btn-secondary" data-act="download-overlay">Download PDF</button>' : ''}
+            <button type="button" class="btn-secondary" data-act="close-overlay">Close</button></div>${html}</div>`;
+        if (opts.download) box.addEventListener('click', event => { if (event.target.closest('[data-act="download-overlay"]')) opts.download(); });
         document.body.appendChild(box);
         document.body.classList.add('fin-printing');
         if (stamp && typeof addStampTo === 'function') addStampTo(stamp.doc, box.querySelector('.fin-paper'), stamp);
@@ -1587,26 +1590,64 @@
             <small>${[o.postalAddress, o.phone, o.email].filter(Boolean).map(esc).join(' &middot; ')}</small></div></div><h3 class="fin-title">${esc(title)}</h3>`;
     }
 
+    /* The receipt (owner, 2026-12-02): a small slip that pops up after saving (and from Open an earlier receipt), with Print,
+       Download PDF (a small A6 page) and Close */
+    function receiptLines(payment, balance) {
+        return [
+            ['Received from', `${payment.studentName} (${payment.admNo})${payment.payerType === 'prospect' ? ' - prospect' : ''}`],
+            payment.paidBy ? ['Paid by', payment.paidBy] : null,
+            ['Payment method', METHOD_NAME[payment.method] || payment.method],
+            ['Reference', payment.reference || '-'],
+            payment.depositTo ? ['Deposited to', payment.depositTo] : null,
+            payment.term ? ['Semester', payment.term] : null,
+            payment.receiptingModel === 'CASH' ? ['Receipting', 'Cash basis: income for ' + payment.incomeFee] : null,
+            payment.bankCharges ? ['Bank charges', kes(payment.bankCharges)] : null,
+            payment.note ? ['Narration', payment.note] : null,
+            balance === null ? null : ['Fee balance now', balance > 0 ? kes(balance) + ' due' : balance < 0 ? kes(-balance) + ' paid in advance' : 'Fully paid'],
+            ['Received by', payment.createdBy || '']
+        ].filter(Boolean);
+    }
     async function showReceipt(payment) {
         // The balance now, with the rest of the receipt as it was recorded
         let balance = null;
         if (payment.payerType !== 'prospect') try { balance = (await call('GET', '/student/' + encodeURIComponent(payment.studentId))).balance; } catch { }
-        overlay(`${letterhead('OFFICIAL RECEIPT')}${payment.voided ? '<div class="fin-stamp">REVERSED</div>' : ''}
-            <table class="fin-receipt">
-                <tr><th>Receipt No.</th><td>${esc(payment.receiptNo)}</td><th>Date</th><td>${esc(date(payment.paidOn))}</td></tr>
-                <tr><th>Received from</th><td colspan="3">${esc(payment.studentName)} (${esc(payment.admNo)})${payment.payerType === 'prospect' ? ' - prospect (before admission)' : ''}</td></tr>
-                ${payment.paidBy ? `<tr><th>Fee paid by</th><td colspan="3">${esc(payment.paidBy)}</td></tr>` : ''}
-                <tr><th>Amount</th><td colspan="3"><b>${kes(payment.amount)}</b></td></tr>
-                <tr><th>Payment method</th><td>${esc(METHOD_NAME[payment.method] || payment.method)}</td><th>Reference</th><td>${esc(payment.reference) || '-'}</td></tr>
-                ${payment.depositTo ? `<tr><th>Deposited to</th><td colspan="3">${esc(payment.depositTo)}</td></tr>` : ''}
-                ${payment.receiptingModel === 'CASH' ? `<tr><th>Receipting model</th><td colspan="3">Cash basis: income for <b>${esc(payment.incomeFee)}</b> (not against the fee balance)</td></tr>` : ''}
-                ${payment.bankCharges ? `<tr><th>Bank charges</th><td colspan="3">${kes(payment.bankCharges)}</td></tr>` : ''}
-                ${payment.term ? `<tr><th>Semester</th><td colspan="3">${esc(payment.term)}</td></tr>` : ''}
-                ${payment.note ? `<tr><th>Narration</th><td colspan="3">${esc(payment.note)}</td></tr>` : ''}
-                ${balance === null ? '' : `<tr><th>Fee balance now</th><td colspan="3">${balance > 0 ? kes(balance) + ' due' : balance < 0 ? kes(-balance) + ' paid in advance' : 'Fully paid'}</td></tr>`}
-                <tr><th>Received by</th><td colspan="3">${esc(payment.createdBy)}</td></tr>
-            </table><p class="fin-foot">This receipt is a computer record of the college system. Thank you.</p>`,
-            { doc: 'receipt', docDate: String(payment.paidOn || '').slice(0, 10), final: !payment.voided });
+        const o = state.org || {};
+        overlay(`<div class="fin-slip-head">${o.logo ? `<img src="${esc(o.logo)}" alt="">` : ''}<b>${esc(o.collegeName || 'FEWA Beauty & Fashion College')}</b>
+                <small>${[o.postalAddress, o.phone].filter(Boolean).map(esc).join(' &middot; ')}</small></div>
+            <div class="fin-slip-title">OFFICIAL RECEIPT</div>${payment.voided ? '<div class="fin-stamp">REVERSED</div>' : ''}
+            <div class="fin-slip-no"><span>No. <b>${esc(payment.receiptNo)}</b></span><span>${esc(date(payment.paidOn))}</span></div>
+            <div class="fin-slip-amount">${kes(payment.amount)}</div>
+            <dl class="fin-slip-lines">${receiptLines(payment, balance).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+            <p class="fin-slip-foot">Thank you. This receipt is a record of the college system.</p>`,
+            { doc: 'receipt', docDate: String(payment.paidOn || '').slice(0, 10), final: !payment.voided },
+            { slip: true, download: () => receiptPdf(payment, balance) });
+    }
+    function receiptPdf(payment, balance) {
+        if (!window.jspdf || !window.jspdf.jsPDF) return showToast('The PDF maker is still loading. Try again in a moment.', 'warning');
+        const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a6' });
+        const o = state.org || {}, W = doc.internal.pageSize.getWidth(), M = 8;
+        let y = 11;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(11); doc.setTextColor(49, 24, 77);
+        doc.text(doc.splitTextToSize(o.collegeName || 'FEWA Beauty & Fashion College', W - 2 * M), W / 2, y, { align: 'center' }); y += 5;
+        doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(90, 90, 90);
+        const contact = [o.postalAddress, o.phone].filter(Boolean).join('  ·  ');
+        if (contact) { doc.text(doc.splitTextToSize(contact, W - 2 * M), W / 2, y, { align: 'center' }); y += 4; }
+        doc.setDrawColor(223, 177, 91); doc.setLineWidth(0.6); doc.line(M, y, W - M, y); y += 6;
+        doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(128, 0, 32); doc.text(payment.voided ? 'OFFICIAL RECEIPT (REVERSED)' : 'OFFICIAL RECEIPT', W / 2, y, { align: 'center' }); y += 6;
+        doc.setFontSize(8.5); doc.setTextColor(30, 30, 30);
+        doc.text('No. ' + payment.receiptNo, M, y); doc.text(date(payment.paidOn), W - M, y, { align: 'right' }); y += 7;
+        doc.setFontSize(15); doc.setTextColor(30, 110, 50); doc.text(kes(payment.amount), W / 2, y, { align: 'center' }); y += 7;
+        doc.setFontSize(8);
+        for (const [k, v] of receiptLines(payment, balance)) {
+            const lines = doc.splitTextToSize(String(v), W - 2 * M - 30);
+            doc.setFont('helvetica', 'bold'); doc.setTextColor(80, 80, 80); doc.text(k, M, y);
+            doc.setFont('helvetica', 'normal'); doc.setTextColor(20, 20, 20); doc.text(lines, M + 30, y);
+            y += 4.2 * lines.length + 1;
+        }
+        y += 3; doc.setFontSize(7); doc.setTextColor(120, 120, 120);
+        doc.text('Thank you. This receipt is a record of the college system.', W / 2, y, { align: 'center' });
+        doc.text('Printed ' + new Date().toLocaleString('en-GB'), W / 2, y + 4, { align: 'center' });
+        doc.save(`Receipt-${String(payment.receiptNo).replace(/[^A-Za-z0-9-]/g, '-')}.pdf`);
     }
 
     function printStatement() {

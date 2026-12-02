@@ -6909,3 +6909,20 @@ tr.stamp-old td { color: #9a8fae; }
 .enquiry-reversed summary { cursor: pointer; font-weight: 600; }
 .enquiry-reversed td { color: #888; text-decoration: line-through; }
 .enquiry-reversed td:last-child { text-decoration: none; }
+
+/* Payments > receipt slip (owner, 2026-12-02): small, with Print / Download PDF / Close */
+.fin-paper.fin-slip { max-width: 380px; padding: 16px 20px 18px; font-size: 13px; border-radius: 10px; }
+.fin-slip .fin-paper-bar { justify-content: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.fin-slip .fin-paper-bar button { padding: 6px 14px; font-size: 13px; }
+.fin-slip-head { display: grid; justify-items: center; text-align: center; gap: 2px; border-bottom: 2px solid #dfb15b; padding-bottom: 8px; }
+.fin-slip-head img { width: 44px; height: 44px; object-fit: contain; }
+.fin-slip-head b { font-size: 14px; color: #31184d; }
+.fin-slip-head small { color: #666; font-size: 11px; }
+.fin-slip-title { text-align: center; font-weight: 700; letter-spacing: 1px; color: #800020; margin: 8px 0 4px; font-size: 12.5px; }
+.fin-slip-no { display: flex; justify-content: space-between; font-size: 12px; color: #333; }
+.fin-slip-amount { text-align: center; font-size: 22px; font-weight: 800; color: #1e6e32; margin: 8px 0; padding: 6px; background: #eef7f0; border-radius: 6px; }
+.fin-slip-lines { display: grid; grid-template-columns: 112px 1fr; gap: 4px 8px; margin: 0; font-size: 12.5px; }
+.fin-slip-lines dt { color: #666; font-weight: 600; }
+.fin-slip-lines dd { margin: 0; word-break: break-word; }
+.fin-slip-foot { text-align: center; color: #888; font-size: 11px; margin: 10px 0 0; border-top: 1px dashed #ccc; padding-top: 8px; }
+@media print { .fin-paper.fin-slip { max-width: 80mm; margin: 0 auto; } }
