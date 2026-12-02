@@ -136,6 +136,9 @@
                     <li class="submenu-item" onclick="location.href = 'Academics.html?page=exams'">
                         <span class="icon-circle"></span> Exam Management
                     </li>
+                    <li class="submenu-item" data-open="requisitions" onclick="openRequisitions(this)">
+                        <span class="icon-circle"></span> Academic Requisitions
+                    </li>
                 </ul>
             </li>
             <!-- Roll Call Management: class registers (RollCall.html) -->
@@ -909,6 +912,12 @@
                 </div>
             </div>
 
+            <!-- ACADEMIC REQUISITIONS (Academic Management > Academic Requisitions): students' requisitions to verify and approve -->
+            <div id="requisitionsTab" class="tab-content" style="display: none;">
+                <div class="section-title">ACADEMIC REQUISITIONS</div>
+                <div id="reqStaff"></div>
+            </div>
+
             <!-- 2. MANAGE FINANCE TAB -->
             <div id="financeTab" class="tab-content" style="display: none;">
 
@@ -1177,6 +1186,84 @@
             }            if (tabId === 'settingsTab') {
                 showSettingsTab(activeSettingsTab);
             }
+        }
+
+        /* ---------- Academic Management > Academic Requisitions (owner's example, 2026-12-02) ----------
+           What students ask from the Student Portal (Academic Requisition). Verify (right academics.verify), then Approve -
+           ticking the units approved - or Reject with a comment the student sees (academics.approve). An approver who may
+           also verify can approve a Pending one straight away. Data: /api/requisitions (server/academics/requisitions.mjs). */
+        let reqStaff = { list: [], status: 'waiting', find: '', open: '', mayVerify: false, mayApprove: false };
+        async function openRequisitions(element) {
+            switchTab('requisitionsTab', element);
+            const box = document.getElementById('reqStaff');
+            box.innerHTML = '<p class="empty-state">Loading...</p>';
+            try {
+                const d = await api('GET', '/requisitions');
+                Object.assign(reqStaff, { list: d.list, mayVerify: d.mayVerify, mayApprove: d.mayApprove });
+                drawStaffRequisitions();
+            } catch (err) { box.innerHTML = `<p class="empty-state">${escapeHtml(err.message)}</p>`; }
+        }
+        function drawStaffRequisitions() {
+            const box = document.getElementById('reqStaff');
+            const words = reqStaff.find.trim().toLowerCase().split(/\s+/).filter(Boolean);
+            const rows = reqStaff.list.filter(r => reqStaff.status === 'all' || (reqStaff.status === 'waiting' ? ['Pending', 'Verified'].includes(r.status) : r.status === reqStaff.status))
+                .filter(r => words.every(w => [r.code, r.admNo, r.studentName, r.course, r.type, r.status].join(' ').toLowerCase().includes(w)));
+            const date = iso => iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '';
+            const badge = n => `<span class="req-badge">(${n} Unit${n === 1 ? '' : 's'})</span>`;
+            const cls = st => ({ Approved: 'ok', Rejected: 'bad', Pending: 'wait', Verified: 'wait', Withdrawn: 'off' }[st] || '');
+            const r = reqStaff.list.find(x => x.id === reqStaff.open);
+            const canVerify = r && reqStaff.mayVerify && r.status === 'Pending';
+            const canDecide = r && reqStaff.mayApprove && (r.status === 'Verified' || (r.status === 'Pending' && reqStaff.mayVerify));
+            box.innerHTML = `
+                <div class="report-filters req-staff-filters">
+                    <label>Status <select onchange="reqStaff.status = this.value; drawStaffRequisitions()">${[['waiting', 'Waiting (Pending and Verified)'], ['Pending', 'Pending'], ['Verified', 'Verified'],
+                        ['Approved', 'Approved'], ['Rejected', 'Rejected'], ['Withdrawn', 'Withdrawn'], ['all', 'All']].map(([v, t]) => `<option value="${v}"${v === reqStaff.status ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+                    <label>Find <input type="search" value="${escapeHtml(reqStaff.find)}" placeholder="Code, AdmNo, name, course or type"
+                        oninput="reqStaff.find = this.value; clearTimeout(window.reqFindTimer); window.reqFindTimer = setTimeout(() => { drawStaffRequisitions(); const i = document.querySelector('.req-staff-filters input'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }, 300)"></label>
+                    <span>${rows.length} requisition${rows.length === 1 ? '' : 's'}${reqStaff.mayVerify || reqStaff.mayApprove ? '' : ' (view only)'}</span>
+                </div>
+                ${r ? `<div class="req-detail">
+                    <div class="req-detail-head"><b>${escapeHtml(r.code)}</b> - ${escapeHtml(r.type)} <span class="req-status ${cls(r.status)}">${escapeHtml(r.status)}</span>
+                        <button type="button" class="btn-small" onclick="reqStaff.open = ''; drawStaffRequisitions()">Close</button></div>
+                    <dl class="detail-grid"><div><dt>Student</dt><dd>${escapeHtml(r.admNo)} - ${escapeHtml(r.studentName)}</dd></div><div><dt>Course</dt><dd>${escapeHtml(r.course)}</dd></div>
+                        <div><dt>Semester</dt><dd>${escapeHtml(r.term || '-')}</dd></div><div><dt>Sent on</dt><dd>${escapeHtml(formatDateTime(r.submittedAt))}</dd></div>
+                        ${r.toCourse ? `<div><dt>Course asked for</dt><dd>${escapeHtml(r.toCourse)}</dd></div>` : ''}
+                        ${r.verifiedBy ? `<div><dt>Verified by</dt><dd>${escapeHtml(r.verifiedBy)} (${escapeHtml(date(r.verifiedAt))})${r.verifyComment ? ': ' + escapeHtml(r.verifyComment) : ''}</dd></div>` : ''}
+                        ${r.decidedBy ? `<div><dt>${r.status === 'Withdrawn' ? 'Withdrawn' : 'Decided by'}</dt><dd>${escapeHtml(r.decidedBy)} (${escapeHtml(date(r.decidedAt))})</dd></div>` : ''}</dl>
+                    <p><b>Reason:</b> ${escapeHtml(r.reason)}</p>
+                    ${(r.units || []).length ? `<div class="req-units"><b>Units</b>${r.units.map(c => `<label><input type="checkbox" class="req-approve-unit" value="${escapeHtml(c)}"
+                        ${canDecide || (r.approvedUnits || []).includes(c) ? 'checked' : ''}${canDecide ? '' : ' disabled'}> ${escapeHtml(c)}${r.status === 'Approved' ? ((r.approvedUnits || []).includes(c) ? ' <small>(approved)</small>' : ' <small>(not approved)</small>') : ''}</label>`).join('')}</div>` : ''}
+                    ${r.comment ? `<p><b>Comment:</b> ${escapeHtml(r.comment)}</p>` : ''}
+                    ${canVerify || canDecide ? `<label class="req-comment">Comment (the student sees it; needed to reject)<textarea id="reqStaffComment" rows="2" maxlength="1000"></textarea></label>
+                    <div class="action-bar">${canVerify ? '<button type="button" class="btn-secondary" onclick="staffRequisition(\'verify\')">Verify</button>' : ''}
+                        ${canDecide ? '<button type="button" class="btn-submit" onclick="staffRequisition(\'approve\')">Approve</button><button type="button" class="btn-delete" onclick="staffRequisition(\'reject\')">Reject</button>' : ''}</div>`
+                        : r.status === 'Pending' && reqStaff.mayApprove ? '<p class="empty-state">Verify it first (Verify Academic Requisitions).</p>' : ''}
+                </div>` : ''}
+                <div class="table-wrap"><table class="data-table"><thead><tr><th>Code</th><th>Date</th><th>Student</th><th>Course</th><th>Requisition Type</th><th>Semester</th><th>Status</th><th>Action</th></tr></thead><tbody>
+                ${rows.length ? rows.map(x => `<tr${x.id === reqStaff.open ? ' class="selected-row"' : ''}><td>${escapeHtml(x.code)}</td><td>${date(x.submittedAt)}</td>
+                    <td>${escapeHtml(x.admNo)}<br><small>${escapeHtml(x.studentName)}</small></td><td>${escapeHtml(x.course)}</td>
+                    <td>${escapeHtml(x.type)}${(x.units || []).length ? ' ' + badge(x.units.length) : ''}${x.status === 'Approved' && (x.units || []).length ? ' Approved ' + badge((x.approvedUnits || []).length) : ''}</td>
+                    <td>${escapeHtml(x.term || '-')}</td><td><span class="req-status ${cls(x.status)}">${escapeHtml(x.status)}</span></td>
+                    <td><button type="button" class="btn-small" onclick="reqStaff.open = '${escapeHtml(x.id)}'; drawStaffRequisitions(); document.getElementById('requisitionsTab').scrollIntoView({ behavior: 'smooth' })">Open</button></td></tr>`).join('')
+                    : '<tr class="empty-row"><td colspan="8">No requisitions to show.</td></tr>'}</tbody></table></div>`;
+        }
+        async function staffRequisition(what) {
+            const r = reqStaff.list.find(x => x.id === reqStaff.open);
+            if (!r) return;
+            const comment = (document.getElementById('reqStaffComment') || {}).value || '';
+            const approvedUnits = [...document.querySelectorAll('.req-approve-unit:checked')].map(b => b.value);
+            if (what === 'reject' && !comment.trim()) return showToast('Write why it is rejected: the student sees this comment.', 'warning');
+            const question = what === 'verify' ? `Mark ${r.code} as verified?`
+                : what === 'approve' ? `Approve ${r.code} (${r.type})${(r.units || []).length ? ' for ' + approvedUnits.length + ' of ' + r.units.length + ' units' : ''}?`
+                : `Reject ${r.code} (${r.type})?`;
+            if (!await fewaConfirm(question)) return;
+            try {
+                const saved = what === 'verify' ? await api('POST', `/requisitions/${encodeURIComponent(r.id)}/verify`, { comment })
+                    : await api('POST', `/requisitions/${encodeURIComponent(r.id)}/decide`, { decision: what, approvedUnits, comment });
+                reqStaff.list = reqStaff.list.map(x => x.id === saved.id ? saved : x);
+                showToast(`${saved.code} ${saved.status.toLowerCase()}.`);
+                drawStaffRequisitions();
+            } catch (err) { showToast(err.message, 'warning'); }
         }
 
         // Manage Finance has two sidebar links: Payments and Fee Setup (Fee Payment Details was removed 2026-12-01: its M-Pesa and bank fields are in Fee Setup > Bank Accounts)

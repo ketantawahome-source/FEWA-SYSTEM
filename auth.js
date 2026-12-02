@@ -150,6 +150,9 @@ const ROLE_OPERATIONS = [
     ['academics.view', 'Access Manage Units', 'Ability to open Academic Management > Manage Units and see units, units on offer and registrations.'],
     ['academics.edit', 'Edit Units', 'Ability to add, change and remove units, programme units, units on offer and lecturer units.'],
     ['academics.register', 'Register Student Units', 'Ability to register students for units, one by one or by uploading a list.'],
+    // Academic Management > Academic Requisitions (students ask from the Student Portal)
+    ['academics.verify', 'Verify Academic Requisitions', 'Ability to see the academic requisitions students send and mark them verified.', 'academics.edit'],
+    ['academics.approve', 'Approve Academic Requisitions', 'Ability to approve or reject academic requisitions (for units, each unit) with a comment the student sees.', 'academics.edit'],
     // Academic Management > Semester Schedule and Exam Management (were covered by Access Manage Units / Edit Units)
     ['schedule.view', 'Access Semester Schedule', 'Ability to open Academic Management > Semester Schedule and see the periods of each batch.', 'academics.view'],
     ['schedule.edit', 'Edit Semester Schedule', 'Ability to add, change, auto populate and remove the periods (semesters) of a batch, with their dates and accounts status.', 'academics.edit'],

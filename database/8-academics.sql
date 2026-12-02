@@ -311,3 +311,33 @@ COMMENT ON TABLE academics.attendance_registers IS 'Roll Call Management: class 
 ALTER TABLE academics.units ADD COLUMN IF NOT EXISTS course text;
 UPDATE academics.units SET course = NULLIF(extra->>'course', ''), extra = extra - 'course' WHERE extra ? 'course';
 COMMENT ON COLUMN academics.units.course IS 'The course the unit belongs to (Units register > Course); empty = a common unit';
+
+
+-- Academic Requisitions (owner's example, 2026-12-02): a student asks from the Student Portal (exemption, add / drop units,
+-- special exam, deferment, change of course, next course level, other); staff verify, then approve or reject
+-- (server/academics/requisitions.mjs). Read and written only through /api/requisitions and /api/my-requisitions.
+CREATE TABLE IF NOT EXISTS academics.requisitions (
+    id              text PRIMARY KEY,
+    code            text,            -- SREQ-000001
+    student_id      text,
+    adm_no          text,
+    student_name    text,
+    course          text,
+    term            text,            -- the semester open when it was sent
+    type            text,
+    units           jsonb,           -- the unit codes asked for
+    approved_units  jsonb,
+    to_course       text,            -- change of course / next course level
+    reason          text,
+    status          text,            -- Pending, Verified, Approved, Rejected, Withdrawn
+    comment         text,            -- the approver's comment (the student sees it)
+    submitted_at    timestamptz,
+    verified_by     text,
+    verified_at     timestamptz,
+    decided_by      text,
+    decided_at      timestamptz,
+    extra           jsonb NOT NULL DEFAULT '{}'::jsonb
+);
+CREATE INDEX IF NOT EXISTS requisitions_student ON academics.requisitions (student_id);
+ALTER TABLE academics.requisitions ENABLE ROW LEVEL SECURITY;
+COMMENT ON TABLE academics.requisitions IS 'Academic Requisitions sent by students from the Student Portal, verified and approved by staff.';

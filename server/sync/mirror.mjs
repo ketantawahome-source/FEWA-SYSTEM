@@ -33,6 +33,7 @@ export const STORE_TABLES = {
     ...Object.fromEntries(ACADEMIC_STORES.map(store => [store, [store]])),
     ...Object.fromEntries(ADMIN_STORES.map(store => [store, [store]])),
     ...Object.fromEntries(FINANCE_STORES.map(store => [store, [store]])),
+    requisitions: ['requisitions'],
     settings: ['settings', ...Object.values(SETTING_LISTS), ...Object.values(SETTING_FORMS)]
 };
 export const valueTables = key => key === ACCOUNTS_KEY ? ['staff', 'stored_files', 'staff_qualifications']

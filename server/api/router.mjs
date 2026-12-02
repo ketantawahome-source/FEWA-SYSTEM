@@ -14,6 +14,7 @@ import { DEFAULT_CONTROLS, globalControls, handleGlobal, handleSchoolSettings } 
 import { RIGHTS_TO_READ, accountsForSession, completeResetOnServer, forbidden, hidePasswords, keepPasswords, keepStudentLogin, requestPasswordReset, resetRequestAllowed, rightsToWrite, sendNewAdminEmail, sendStaffPasswordLink, sendStudentLoginEmail, staffCan, staffMayOpenFile, studentFileIds, verifyResetCodeOnServer } from '../messaging/email.mjs';
 import { setStudentPasswordOnServer } from '../messaging/whatsapp.mjs';
 import { registerOnline, registrationState, staffRegistrationFeeProblem, saveBasket } from '../academics/online-registration.mjs';
+import { handleRequisitions } from '../academics/requisitions.mjs';
 import { attendanceBackDays, attendanceDayProblem } from '../rollcall/attendance-rules.mjs';
 import { STORES, deleteRecord, getAllRecords, getRecord, putRecord, replaceRecords, selectRecords } from '../stores/stores.mjs';
 import { STORE_TABLES, mirrorChanged, mirrorState, valueTables } from '../sync/mirror.mjs';
@@ -93,6 +94,8 @@ export async function handleApi(req, res, parts) {
         return send(res, 200, result);
     }
     // Student Portal > Unit Registration: the student registers their own units for the period open now
+    // Academic Requisitions: the student's own (Student Portal) and staff verifying / approving them
+    if (area === 'my-requisitions' || area === 'requisitions') return await handleRequisitions(method, parts, session, () => readBody(req, SMALL_BODY_BYTES), send, res);
     if (area === 'my-registration') {
         if (!session || session.kind !== 'student') throw forbidden();
         if (method === 'GET') return send(res, 200, await registrationState(session.studentId));
@@ -164,6 +167,7 @@ export async function handleApi(req, res, parts) {
     if (area === 'finance') return await handleFinanceRequest(req, res, session, parts.slice(1));
 
     /* ---------- Records ---------- */
+    if (area === 'stores' && a === 'requisitions') throw forbidden();   // only through /api/requisitions
     if (area === 'stores' && STORES[a]) {
         // Staff qualifications: administrators only (other staff get nothing and can change nothing)
         if (ADMIN_STORES.includes(a) && !(setup || admin)) {

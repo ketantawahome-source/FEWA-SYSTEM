@@ -284,7 +284,7 @@ const RIGHT_FROM = {
     'students.password': 'students.edit', 'finance.void': 'finance.edit', 
     'reports.standard': 'reports.view', 'reports.performance': 'reports.view',
     'reports.students': 'reports.view', 'reports.finance': 'reports.view',
-    'schedule.view': 'academics.view', 'schedule.edit': 'academics.edit', 'exams.view': 'academics.view', 'exams.edit': 'academics.edit',
+    'schedule.view': 'academics.view', 'schedule.edit': 'academics.edit', 'academics.verify': 'academics.edit', 'academics.approve': 'academics.edit', 'exams.view': 'academics.view', 'exams.edit': 'academics.edit',
     'settings.school': 'settings.edit', 'finance.setup': 'finance.edit',
     'finance.allocate': 'finance.edit', 'finance.structure': 'finance.edit', 'finance.bill': 'finance.add', 'finance.debit': 'finance.add', 'finance.credit': 'finance.edit',
     'finance.prospect': 'finance.add', 'finance.waiver': 'finance.edit',

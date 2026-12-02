@@ -81,7 +81,9 @@ export const ADMIN_STORES = ['staff_qualifications'];
 // Manage Finance > Fee Setup (database/3-finance.sql, end): read with the finance rights, changed with Edit Fee Setup
 export const FINANCE_STORES = ['fee_types', 'vote_heads', 'discount_types', 'discount_amounts', 'discounts_surcharges', 'payment_methods',
     'school_payment_methods', 'bank_accounts', 'finance_lists', 'student_lists', 'list_members'];
-export const COLUMN_TABLES = ['students', 'documents', 'deferrals', 'applications', 'staff', ...ACADEMIC_STORES, ...ADMIN_STORES, ...FINANCE_STORES];
+// Academic Requisitions (server/academics/requisitions.mjs): only through their own API, never /api/stores
+export const REQUISITION_STORES = ['requisitions'];
+export const COLUMN_TABLES = ['students', 'documents', 'deferrals', 'applications', 'staff', ...ACADEMIC_STORES, ...ADMIN_STORES, ...FINANCE_STORES, ...REQUISITION_STORES];
 const SERVER_COLUMNS = new Set(['extra', 'position']);
 const COLUMNS_FRESH_MS = 15000;
 export const snakeToCamel = name => name.replace(/_([a-z0-9])/g, (_, ch) => ch.toUpperCase());
@@ -105,7 +107,8 @@ export const SCHEMA_OF = {
     units: 'academics', programme_units: 'academics', unit_offers: 'academics', unit_registrations: 'academics',
     unit_lecturers: 'academics', unit_hours: 'academics', period_schedules: 'academics',
     exam_groups: 'academics', exam_types: 'academics', grading_systems: 'academics', group_exam_types: 'academics',
-    award_setups: 'academics', course_exam_groups: 'academics', exam_paper_types: 'academics', attendance_registers: 'academics'
+    award_setups: 'academics', course_exam_groups: 'academics', exam_paper_types: 'academics', attendance_registers: 'academics',
+    requisitions: 'academics'
 };
 const SCHEMAS = [...new Set(Object.values(SCHEMA_OF))];
 // A table's full name, e.g. T('courses') -> "settings"."courses"
