@@ -99,7 +99,8 @@
             key: 'voteHeads', title: 'VoteHeads', store: 'vote_heads', save: 'Save vote head',
             note: 'Define the voteheads that fees are grouped under. A sub-votehead belongs to a main votehead. Priority 1 is paid first.',
             fields: [
-                { name: 'name', label: 'VoteHead', type: 'text', required: true, max: 100, upper: true },
+                // what is typed as the VoteHead shows straight away as the Display Name (owner, 2026-12-03), until the Display Name is changed by hand
+                { name: 'name', label: 'VoteHead', type: 'text', required: true, max: 100, upper: true, copyTo: 'displayName' },
                 { name: 'displayName', label: 'Display Name', type: 'text', required: true, max: 100, upper: true },
                 // Only main voteheads can have sub-voteheads (one level), never the votehead itself
                 { name: 'parent', label: 'Sub-votehead of', type: 'select', placeholder: '-- none, main votehead --',
@@ -415,6 +416,13 @@
         box(t.fields[0].name).addEventListener('input', fillChoices);
         for (const f of t.fields.filter(f => f.filter)) box(f.name).addEventListener('change', drawList);
         for (const f of t.fields.filter(f => f.refill)) box(f.name).addEventListener('change', fillChoices);
+        // a box copied into another (VoteHead -> Display Name) while the other still matches it or is empty
+        for (const f of t.fields.filter(f => f.copyTo)) {
+            const from = box(f.name), to = box(f.copyTo);
+            let follows = true;
+            from.addEventListener('focus', () => { follows = !to.value.trim() || to.value.trim().toUpperCase() === from.value.trim().toUpperCase(); });
+            from.addEventListener('input', () => { if (follows) to.value = f.upper ? from.value.toUpperCase() : from.value; });
+        }
         if (t.members) wireMembers();
         document.getElementById('fsFind').addEventListener('input', e => { state.find = e.target.value; drawList(); });
         drawList();
