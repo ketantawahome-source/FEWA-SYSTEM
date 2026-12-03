@@ -80,7 +80,10 @@ async function autoBackup() {
 async function createBackup(createdBy, note) {
     const id = new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomBytes(3).toString('hex');
     const tables = BACKUP_DATA_TABLES.map(t => `'${t}', (SELECT coalesce(jsonb_agg(to_jsonb(x)), '[]'::jsonb) FROM ${T(t)} x)`);
-    const { rows } = await getPool().query(`SELECT jsonb_build_object(${tables.join(', ')})::text AS data`);
+    // jsonb_build_object takes at most 100 values (50 tables), so the tables are put together 40 at a time and joined
+    const parts = [];
+    for (let i = 0; i < tables.length; i += 40) parts.push(`jsonb_build_object(${tables.slice(i, i + 40).join(', ')})`);
+    const { rows } = await getPool().query(`SELECT (${parts.join(' || ')})::text AS data`);
 
     // The files, listed after the records so every file they mention is there; only new ones are copied, one at a time
     const list = (await getPool().query(`SELECT id, size FROM ${T('stored_files')}`)).rows;
