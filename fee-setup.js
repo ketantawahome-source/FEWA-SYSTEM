@@ -61,8 +61,9 @@
             key: 'feeTypes', title: 'Fee Types', store: 'fee_types', save: 'Save fee type',
             note: 'Define the fees the school charges and how each is billed. Payments uses them everywhere: the fee structure, billing (Optional, Charge once, Charge once every year, Continuing students only, Discount eligible are followed), notes and reports.',
             fields: [
-                { name: 'feeName', label: 'Fee Name', type: 'text', required: true, max: 100, placeholder: 'For example Tuition Fee',
-                    list: () => names('fee_types', 'feeName') },
+                // A drop-down of the VoteHeads, A-Z (owner's example, 2026-12-03)
+                { name: 'feeName', label: 'Fee Name', type: 'select', required: true,
+                    options: () => [...new Set(rows('vote_heads').map(r => r.name).filter(Boolean))].sort((a, b) => a.localeCompare(b)) },
                 { name: 'appliesTo', label: 'Applies To', type: 'select', options: () => state.courses, placeholder: '-- all courses --' },
                 // Typed, with the names used before as suggestions
                 { name: 'incomeClass', label: 'Income Class', type: 'text', max: 100, upper: true, placeholder: 'DEFAULT',
