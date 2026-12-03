@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 
 <head>
@@ -1996,7 +1996,7 @@
                         <td><b>${escapeHtml(b.name)}</b></td>
                         <td>${isShortBatch(b) ? '<span class="badge inactive">Short course</span>' : 'Academic year'}</td><td>${escapeHtml(b.academicYear || '')}</td>
                         <td>${batchDay(b.dateFrom)}</td><td>${batchDay(b.dateTo)}</td>
-                        <td>${escapeHtml(b.comesAfter || 'â€”')}</td><td>${escapeHtml(b.precedes || 'â€”')}</td>
+                        <td>${escapeHtml(b.comesAfter || '—')}</td><td>${escapeHtml(b.precedes || '—')}</td>
                         <td class="batch-actions"><button type="button" class="btn-small" onclick="editBatch('${b.id}')">Edit</button>
                             <button type="button" class="btn-small" style="color: #b3261e; border-color: #b3261e;" onclick="deleteBatch('${b.id}')">Delete</button></td>
                     </tr>`).join('')}</tbody></table></div>`;
@@ -2148,7 +2148,7 @@
             const last = info.history[0];
             const when = value => value ? new Date(value).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
             const lastText = last
-                ? `Last system update: ${when(last.finishedAt || last.startedAt)} by ${last.startedBy || 'â€”'} ${placeWords(last.place)}, ` +
+                ? `Last system update: ${when(last.finishedAt || last.startedAt)} by ${last.startedBy || '—'} ${placeWords(last.place)}, ` +
                     `${last.databases ?? 0} database(s) - ${last.status === 'Failed' ? 'FAILED (see the log)' : 'no script failures'}.`
                 : 'No system update has been run yet.';
 
@@ -2166,7 +2166,7 @@
                     <summary>${escapeHtml(m.month)}${fresh ? ` <span class="badge pending">${fresh} new</span>` : ''}</summary>
                     ${m.notes.map(n => `<div class="release-note${n.installed ? '' : ' new'}">
                         <div class="release-title">${n.installed ? '' : '<span class="badge pending">New - not installed yet</span> '}${escapeHtml(n.title)}</div>
-                        <div class="release-meta">${escapeHtml(when(n.date))} Â· ${escapeHtml(n.author)} Â· ${escapeHtml(n.sha.slice(0, 7))}</div>
+                        <div class="release-meta">${escapeHtml(when(n.date))} · ${escapeHtml(n.author)} · ${escapeHtml(n.sha.slice(0, 7))}</div>
                         ${n.notes ? `<div class="release-body">${escapeHtml(n.notes.replace(/([^\n])\n(?!\n)/g, '$1 '))}</div>` : ''}
                     </div>`).join('')}
                 </details>`;
@@ -2182,7 +2182,7 @@
                     <div class="update-panel">
                         <div class="update-panel-title">System Update</div>
                         <div class="update-last${last && last.status === 'Failed' ? ' failed' : ''}">${escapeHtml(lastText)}</div>
-                        <div class="update-version">Running version <b>${escapeHtml((info.version || 'unknown').slice(0, 7))}</b> ${escapeHtml(placeWords(info.place))} Â·
+                        <div class="update-version">Running version <b>${escapeHtml((info.version || 'unknown').slice(0, 7))}</b> ${escapeHtml(placeWords(info.place))} ·
                             ${info.waiting === null ? 'GitHub could not be checked just now'
                                 : info.waiting ? `<b>${info.waiting} new change(s) on GitHub</b> waiting to be installed` : 'up to date with GitHub'}</div>
                         <div class="rocket-stage" id="rocketStage">${ROCKET_SVG}</div>
@@ -2560,7 +2560,7 @@
                         </thead>
                         <tbody>${items.length ? items.map(item => `
                             <tr>
-                                ${columns.map(f => `<td>${cell(f, item) || 'â€”'}</td>`).join('')}
+                                ${columns.map(f => `<td>${cell(f, item) || '—'}</td>`).join('')}
                                 <td${list.actionText ? ' style="white-space: nowrap;"' : ''}>${list.actionText
                                     ? `<button type="button" class="btn-small" title="Edit ${escapeHtml(list.label(item))}" onclick="editSettingsItem('${item.id}')">Edit</button>
                                        <button type="button" class="btn-small" style="color: #b3261e; border-color: #b3261e;" title="Delete ${escapeHtml(list.label(item))}" onclick="deleteSettingsItem('${item.id}', ${tracked ? usage(item) : 0})">Delete</button>`
@@ -2681,7 +2681,7 @@
             const editing = items.find(i => i.id === editingId) || null;
             const savedRow = item => `
                 <div class="inline-row saved${item === editing ? ' selected' : ''}" style="${columns}">
-                    ${list.fields.map(f => `<span>${escapeHtml(item[f.name]) || 'â€”'}</span>`).join('')}
+                    ${list.fields.map(f => `<span>${escapeHtml(item[f.name]) || '—'}</span>`).join('')}
                     <div class="inline-actions">
                         ${iconButton('edit', `Edit ${escapeHtml(list.label(item))}`, `renderInlineList('${key}', '${item.id}')`)}
                         ${iconButton('delete', `Delete ${escapeHtml(list.label(item))}`, `removeInlineItem('${key}', '${item.id}')`)}
@@ -3340,11 +3340,11 @@
                                     <td>${i + 1}</td>
                                     <td>${escapeHtml(s.admNo)}</td>
                                     <td>${escapeHtml(fullName(s))}</td>
-                                    <td>${escapeHtml(s.gender) || 'â€”'}</td>
-                                    <td>${escapeHtml(s.admissionCourse) || 'â€”'}</td>
-                                    <td>${escapeHtml(s.enrollment) || 'â€”'}</td>
-                                    <td>${escapeHtml(s.studySession) || 'â€”'}</td>
-                                    <td>${escapeHtml(s.phone) || 'â€”'}</td>
+                                    <td>${escapeHtml(s.gender) || '—'}</td>
+                                    <td>${escapeHtml(s.admissionCourse) || '—'}</td>
+                                    <td>${escapeHtml(s.enrollment) || '—'}</td>
+                                    <td>${escapeHtml(s.studySession) || '—'}</td>
+                                    <td>${escapeHtml(s.phone) || '—'}</td>
                                     <td>${formatDate(s.admittedOn)}</td>
                                 </tr>`).join('')
                                 : '<tr class="empty-row"><td colspan="9">No students were admitted in this period.</td></tr>'}
@@ -3382,23 +3382,23 @@
         const STAFF_REPORTS = {
             STAFF_LIST: {
                 title: 'Staff List',
-                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || 'â€”'],
-                    ['Access Level', a => escapeHtml(a.role)], ['Phone', a => escapeHtml(a.phone) || 'â€”'],
+                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || '—'],
+                    ['Access Level', a => escapeHtml(a.role)], ['Phone', a => escapeHtml(a.phone) || '—'],
                     ['Email (Username)', a => escapeHtml(a.username)], ['Status', staffStatusBadge],
-                    ['Date Added', a => a.createdAt ? formatDate(isoDate(new Date(a.createdAt))) : 'â€”'],
+                    ['Date Added', a => a.createdAt ? formatDate(isoDate(new Date(a.createdAt))) : '—'],
                     ['Password', a => a.hash ? 'Set' : '<em>Not set yet</em>']]
             },
             STAFF_CONTACTS: {
                 title: 'Staff Contacts',
-                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || 'â€”'],
-                    ['Phone', a => escapeHtml(a.phone) || 'â€”'], ['Email', a => escapeHtml(a.username)]]
+                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || '—'],
+                    ['Phone', a => escapeHtml(a.phone) || '—'], ['Email', a => escapeHtml(a.username)]]
             },
             STAFF_BY_ROLE: { title: 'Staff by Role Summary' },
             DEACTIVATED_STAFF: {
                 title: 'Deactivated Staff List', onlyInactive: true,
-                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || 'â€”'],
-                    ['Phone', a => escapeHtml(a.phone) || 'â€”'], ['Email (Username)', a => escapeHtml(a.username)],
-                    ['Date Added', a => a.createdAt ? formatDate(isoDate(new Date(a.createdAt))) : 'â€”']]
+                columns: [['Name', a => escapeHtml(accountName(a))], ['Role', a => escapeHtml(a.jobTitle) || '—'],
+                    ['Phone', a => escapeHtml(a.phone) || '—'], ['Email (Username)', a => escapeHtml(a.username)],
+                    ['Date Added', a => a.createdAt ? formatDate(isoDate(new Date(a.createdAt))) : '—']]
             }
         };
 
@@ -3579,7 +3579,7 @@
         const inPeriod = (value, period) => !period || inDateRange(value, { dateFrom: period.from, dateTo: period.to });
         const matchesStatus = (s, status) => !status || (status === 'Active') === isActiveStudent(s);
         const studentStatusBadge = s => isActiveStudent(s) ? '<span class="badge active">Active</span>' : '<span class="badge inactive">Inactive</span>';
-        const cell = value => escapeHtml(value) || 'â€”';
+        const cell = value => escapeHtml(value) || '—';
         const personName = (s, p) => [s[p + 'FirstName'], s[p + 'MiddleName'], s[p + 'LastName']].filter(Boolean).join(' ');
         const sortStudents = list => list.sort((a, b) => (a.admNo || '').localeCompare(b.admNo || '') || fullName(a).localeCompare(fullName(b)));
 
@@ -3642,7 +3642,7 @@
                             <td class="mx-name">${escapeHtml(`${p.s.admNo || ''} - ${fullName(p.s)}`.toUpperCase())}</td>
                             ${days.map(d => { const st = p.days.get(d); return st ? `<td class="mx-mark mx-${LETTER[st].toLowerCase()}" data-mark="${LETTER[st]}" title="${escapeHtml(st)}">${LETTER[st]}</td>` : '<td class="mx-mark mx-none"></td>'; }).join('')}
                             <td class="mx-total">${p.counts.Present}</td><td class="mx-total">${p.counts.Absent}</td><td class="mx-total">${p.counts.Late}</td>
-                            <td class="mx-total">${p.counts.Excused}</td><td class="mx-pct ${tone}" data-tone="${tone}">${pc === null ? 'â€”' : pc + '%'}</td></tr>`;
+                            <td class="mx-total">${p.counts.Excused}</td><td class="mx-pct ${tone}" data-tone="${tone}">${pc === null ? '—' : pc + '%'}</td></tr>`;
                     }).join('');
                     const rawTable = `<table class="data-table report-grid mx-table">
                         <thead>
@@ -3712,7 +3712,7 @@
                             rows: list.map((row, i) => {
                                 const p = percent(row);
                                 return [i + 1, cell(row.s.admNo), cell(fullName(row.s)), cell(row.s.admissionCourse), cell(row.s.group), row.registers,
-                                    row.Present, row.Late, row.Absent, row.Excused, p === null ? 'â€”' : `<b>${p}%</b>`, escapeHtml(state(p))];
+                                    row.Present, row.Late, row.Absent, row.Excused, p === null ? '—' : `<b>${p}%</b>`, escapeHtml(state(p))];
                             }),
                             empty: registers.length ? 'No attendance matches these choices.' : 'No register has been taken yet (Roll Call Management > Mark Register).'
                         }, ...(one ? [{
@@ -3720,7 +3720,7 @@
                             headers: ['Date', 'Session', 'Unit', 'Period', 'Status', 'Minutes late', 'Remark'],
                             rows: history.sort((a, b) => a.r.registerDate.localeCompare(b.r.registerDate)).map(({ r, m }) => [
                                 cell(r.registerDate), cell(r.session || 'Whole day'), cell(r.unitCode ? `${r.unitCode} - ${r.unitTitle || ''}` : 'Whole class'),
-                                cell(r.period), escapeHtml(m.status), m.minutesLate ? m.minutesLate : 'â€”', cell(m.remark)]),
+                                cell(r.period), escapeHtml(m.status), m.minutesLate ? m.minutesLate : '—', cell(m.remark)]),
                             empty: 'No registers.'
                         }] : [])]
                     };
@@ -3825,14 +3825,14 @@
                                 title: `Active students (${active.length})`,
                                 headers: ['No.', 'Adm No.', 'Student Name', 'Course', 'Phone', 'Active Since'],
                                 rows: active.map((s, i) => [i + 1, cell(s.admNo), cell(fullName(s)), cell(s.admissionCourse), cell(s.phone),
-                                    statusDay(s) ? formatDate(statusDay(s)) : 'â€”']),
+                                    statusDay(s) ? formatDate(statusDay(s)) : '—']),
                                 empty: 'No active students.'
                             },
                             {
                                 title: `Inactive students (${inactive.length})`,
                                 headers: ['No.', 'Adm No.', 'Student Name', 'Course', 'Exit Date', 'Reason for Exit'],
                                 rows: inactive.map((s, i) => [i + 1, cell(s.admNo), cell(fullName(s)), cell(s.admissionCourse),
-                                    s.exitDate ? formatDate(s.exitDate) : 'â€”', cell(s.exitReason)]),
+                                    s.exitDate ? formatDate(s.exitDate) : '—', cell(s.exitReason)]),
                                 empty: 'No inactive students.'
                             }
                         ]
@@ -3859,8 +3859,8 @@
                         sections: [{
                             headers: ['No.', 'Adm No.', 'Student Name', 'Course', 'Type', 'Start Date', 'End Date', 'Reason', 'Student Now'],
                             rows: records.map((d, i) => [i + 1, cell(d.student.admNo), cell(fullName(d.student)), cell(d.student.admissionCourse),
-                                cell(d.type), d.startDate ? formatDate(d.startDate) : 'â€”', d.endDate ? formatDate(d.endDate) : 'â€”',
-                                cell(d.reason), d.student.id ? studentStatusBadge(d.student) : 'â€”']),
+                                cell(d.type), d.startDate ? formatDate(d.startDate) : '—', d.endDate ? formatDate(d.endDate) : '—',
+                                cell(d.reason), d.student.id ? studentStatusBadge(d.student) : '—']),
                             empty: 'No deferrals or suspensions recorded.'
                         }]
                     };
@@ -3883,7 +3883,7 @@
                         ],
                         sections: [{
                             headers: ['No.', 'Prospect No.', 'Applied On', 'Applicant Name', 'Course', 'Enrollment', 'Phone', 'Status'],
-                            rows: applications.map((a, i) => [i + 1, cell(a.reference), a.submittedAt ? formatDate(dayOf(a.submittedAt)) : 'â€”',
+                            rows: applications.map((a, i) => [i + 1, cell(a.reference), a.submittedAt ? formatDate(dayOf(a.submittedAt)) : '—',
                                 cell(fullName(a)), cell(appliedCourse(a)), cell(appliedEnrollment(a)), cell(a.phone), cell(label[applicationStatus(a)] || applicationStatus(a))]),
                             empty: 'No online applications.'
                         }]
@@ -3899,7 +3899,7 @@
                     const row = (label, list) => [label, list.length, list.filter(s => s.gender === 'FEMALE').length,
                         list.filter(s => s.gender === 'MALE').length, list.filter(isActiveStudent).length, list.filter(s => !isActiveStudent(s)).length];
                     const termRows = terms.map(t => ({ t, list: within(t) })).filter(x => x.list.length)
-                        .map(({ t, list }) => [cell(t.label), `${formatDate(t.from)} â€“ ${formatDate(t.to)}`, ...row('', list).slice(1)]);
+                        .map(({ t, list }) => [cell(t.label), `${formatDate(t.from)} – ${formatDate(t.to)}`, ...row('', list).slice(1)]);
                     const yearRows = years.map(y => ({ y, list: within(y) })).filter(x => x.list.length)
                         .map(({ y, list }) => row(cell(y.label), list));
                     return {
@@ -3920,11 +3920,11 @@
                     const family = s => ['father', 'mother', 'guardian'].map(p => {
                         const name = personName(s, p);
                         const phones = [s[p + 'Phone'], s[p + 'Phone2']].filter(Boolean).join(' / ');
-                        return name || phones ? `<div><b>${escapeHtml(p[0].toUpperCase() + p.slice(1))}:</b> ${escapeHtml(name || 'â€”')}${phones ? ' Â· ' + escapeHtml(phones) : ''}${s[p + 'Email'] ? '<br><small>' + escapeHtml(s[p + 'Email']) + '</small>' : ''}</div>` : '';
-                    }).join('') || 'â€”';
+                        return name || phones ? `<div><b>${escapeHtml(p[0].toUpperCase() + p.slice(1))}:</b> ${escapeHtml(name || '—')}${phones ? ' · ' + escapeHtml(phones) : ''}${s[p + 'Email'] ? '<br><small>' + escapeHtml(s[p + 'Email']) + '</small>' : ''}</div>` : '';
+                    }).join('') || '—';
                     const emergency = s => s.emergencyName || s.emergencyPhone
-                        ? `${escapeHtml(s.emergencyName || 'â€”')}${s.emergencyRelationship ? ' (' + escapeHtml(s.emergencyRelationship) + ')' : ''}<br>${escapeHtml([s.emergencyPhone, s.emergencyAltPhone].filter(Boolean).join(' / ') || 'â€”')}`
-                        : 'â€”';
+                        ? `${escapeHtml(s.emergencyName || '—')}${s.emergencyRelationship ? ' (' + escapeHtml(s.emergencyRelationship) + ')' : ''}<br>${escapeHtml([s.emergencyPhone, s.emergencyAltPhone].filter(Boolean).join(' / ') || '—')}`
+                        : '—';
                     return {
                         total: students.length, totalLabel: 'Students in this directory',
                         boxes: [{ title: 'Missing contact details', rows: [
@@ -3963,7 +3963,7 @@
                             rows: ordered.map((s, i) => {
                                 const missing = missingOf(s).length;
                                 return [i + 1, cell(s.admNo), cell(fullName(s)), cell(s.admissionCourse),
-                                    ...f.docs.map(t => has.has(s.id + '|' + t) ? '<span class="doc-yes">âœ“</span>' : '<span class="doc-no">âœ—</span>'),
+                                    ...f.docs.map(t => has.has(s.id + '|' + t) ? '<span class="doc-yes">✓</span>' : '<span class="doc-no">✗</span>'),
                                     missing ? `<span class="badge inactive">Missing ${missing}</span>` : '<span class="badge active">Complete</span>'];
                             }),
                             empty: 'No students match these choices.'
@@ -4148,7 +4148,7 @@
             // A field's third entry is either a ready value (no key) or a function that formats s[key]
             const items = fields.map(([label, key, extra]) => {
                 const text = typeof extra === 'function' ? (s[key] ? extra(s[key]) : '') : (key ? s[key] : extra);
-                return `<div><dt>${label}</dt><dd>${escapeHtml(text || 'â€”')}</dd></div>`;
+                return `<div><dt>${label}</dt><dd>${escapeHtml(text || '—')}</dd></div>`;
             }).join('');
             return `<div class="report-subtitle">${title}</div><dl class="detail-grid">${items}</dl>`;
         }
@@ -4296,7 +4296,7 @@
         function enquiryRegistrationList(s, regs, titles, shortLength, charges) {
             const terms = [...new Set(regs.map(r => r.term).filter(Boolean))].sort((a, b) => String(b).localeCompare(String(a), undefined, { numeric: true }));
             const kes = n => 'KES ' + Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
-            const billed = term => charges === null ? 'â€”' : kes(charges.filter(c => !c.voided && String(c.term || '').toUpperCase() === String(term).toUpperCase())
+            const billed = term => charges === null ? '—' : kes(charges.filter(c => !c.voided && String(c.term || '').toUpperCase() === String(term).toUpperCase())
                 .reduce((t, c) => t + Number(c.amount || 0), 0));
             return `<div class="table-wrap"><table class="data-table">
                 <thead><tr><th class="no-print">Action</th><th>Semester</th><th class="num">Units Taken</th><th>Settlement Type</th><th>Registration Date</th><th class="num">Total Billed</th></tr></thead>
@@ -4305,7 +4305,7 @@
                     const first = list.map(r => r.registeredAt).filter(Boolean).sort()[0];
                     return `<tr><td class="no-print"><button type="button" class="btn-small" onclick="const row = this.closest('tr').nextElementSibling; row.hidden = !row.hidden; this.textContent = row.hidden ? 'View Units' : 'Hide Units'">View Units</button></td>
                         <td>${escapeHtml(shortLength ? shortLength + ' (whole course)' : term)}</td><td class="num">${list.length}</td>
-                        <td>${escapeHtml(s.studentType || 'â€”')}</td><td>${first ? escapeHtml(formatDate(String(first).slice(0, 10))) : 'â€”'}</td><td class="num">${billed(term)}</td></tr>
+                        <td>${escapeHtml(s.studentType || '—')}</td><td>${first ? escapeHtml(formatDate(String(first).slice(0, 10))) : '—'}</td><td class="num">${billed(term)}</td></tr>
                         <tr hidden><td colspan="6"><ul style="margin:4px 0;padding-left:18px;line-height:1.8">${list.map(r =>
                             `<li><b>${escapeHtml(r.unitCode)}</b> ${escapeHtml(titles.get(String(r.unitCode).toUpperCase()) || '')}` +
                             `${r.registeredBy === 'Student (online)' ? ' <small>(online)</small>' : ''}${r.examReason && r.examReason !== 'First attempt' ? ' <small>- ' + escapeHtml(r.examReason) + '</small>' : ''}</li>`).join('')}</ul></td></tr>`;
@@ -4385,7 +4385,7 @@
                 <tbody>${documentRows(list)}</tbody></table></div>`;
             const deferralRows = list => list.length ? list.map(d => `
                 <tr><td>${escapeHtml(d.type)}</td><td>${formatDate(d.startDate)}</td>
-                    <td>${formatDate(d.endDate) || 'â€”'}</td><td>${escapeHtml(d.reason)}</td></tr>`).join('')
+                    <td>${formatDate(d.endDate) || '—'}</td><td>${escapeHtml(d.reason)}</td></tr>`).join('')
                 : '<tr class="empty-row"><td colspan="4">No deferrals or suspensions.</td></tr>';
 
             const panels = {
@@ -4397,7 +4397,7 @@
                             <div class="portal-photo-col">${photo('portal-photo')}</div>
                             ${[left, right].map(pairs => `<dl class="portal-info">${pairs.map(([label, value]) => `
                                 <dt>${label}</dt>
-                                <dd class="${label === 'Academic Status' ? (active ? 'status-active' : 'status-inactive') : ''}">${escapeHtml(value) || 'â€”'}</dd>`).join('')}
+                                <dd class="${label === 'Academic Status' ? (active ? 'status-active' : 'status-inactive') : ''}">${escapeHtml(value) || '—'}</dd>`).join('')}
                             </dl>`).join('')}
                         </div>
                         <div class="portal-buttons no-print">
@@ -4415,7 +4415,7 @@
                         <button type="button" onclick="printStudentEnquiry()">Print</button>
                     </div>`)}
                     <div class="enquiry-tiles">
-                        ${tile('blue', regStatement ? 'KES ' + Number(regStatement.balance || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) : 'KES â€”', 'Fee Balance', 'money', "showPortalTab('fees')")}
+                        ${tile('blue', regStatement ? 'KES ' + Number(regStatement.balance || 0).toLocaleString('en-US', { maximumFractionDigits: 2 }) : 'KES —', 'Fee Balance', 'money', "showPortalTab('fees')")}
                         ${tile('green', docs.length, 'Documents Uploaded', 'documents', "showPortalTab('documents')")}
                         ${tile(active ? 'orange' : 'red', active ? 'Active' : 'Inactive', 'Academic Status', 'status', "showPortalTab('status')")}
                         ${tile('purple', daysSince, `Day${daysSince === 1 ? '' : 's'} Since Admission`, 'calendar', "showPortalTab('admission')")}
@@ -4425,7 +4425,7 @@
                             `<button type="button" onclick="showPortalTab('documents')">View All Documents</button>`)}
                         <div>
                             ${box('Parents / Guardian', guardians.length ? `<table class="enquiry-mini">${guardians.map(g => `
-                                <tr><td><b>${escapeHtml(g.name) || 'â€”'}</b></td><td>${escapeHtml(g.phone) || ''}</td></tr>`).join('')}</table>`
+                                <tr><td><b>${escapeHtml(g.name) || '—'}</b></td><td>${escapeHtml(g.phone) || ''}</td></tr>`).join('')}</table>`
                                 : '<p class="empty-state">No parent or guardian details recorded.</p>',
                                 `<button type="button" onclick="showPortalTab('family')">View All Contacts</button>`)}
                             ${deferrals.length ? box('Deferrals / Suspensions', `<table class="enquiry-mini">${deferrals.slice(0, 3).map(d => `
@@ -4447,8 +4447,8 @@
                     `<button type="button" onclick="enquiryUploadDocument()">Upload Document</button>`),
                 status: box('Status History', `<dl class="detail-grid">
                         <div><dt>Current Status</dt><dd>${active ? 'Active' : 'Inactive'}</dd></div>
-                        <div><dt>Date Recorded</dt><dd>${escapeHtml(formatDateTime(s.statusRecordedAt || s.createdAt)) || 'â€”'}</dd></div>
-                        <div><dt>Admitted On</dt><dd>${escapeHtml(formatDateTime(s.createdAt)) || 'â€”'}</dd></div>
+                        <div><dt>Date Recorded</dt><dd>${escapeHtml(formatDateTime(s.statusRecordedAt || s.createdAt)) || '—'}</dd></div>
+                        <div><dt>Admitted On</dt><dd>${escapeHtml(formatDateTime(s.createdAt)) || '—'}</dd></div>
                     </dl>
                     ${section('Exit Details')}
                     ${deferrals.length ? `<div class="report-subtitle">Deferrals / Suspensions</div>
@@ -4474,7 +4474,7 @@
                         <div>
                             <div class="enquiry-who-name">${escapeHtml(fullName(s))}</div>
                             <div class="enquiry-who-line"><span class="dot ${active ? 'on' : 'off'}"></span>No. ${escapeHtml(s.admNo)}</div>
-                            <div class="enquiry-who-line"><span class="dot ${active ? 'on' : 'off'}"></span>${escapeHtml(s.admissionCourse || 'â€”')}</div>
+                            <div class="enquiry-who-line"><span class="dot ${active ? 'on' : 'off'}"></span>${escapeHtml(s.admissionCourse || '—')}</div>
                         </div>
                     </div>
                     ${nav.map(([heading, items]) => `
@@ -4878,7 +4878,7 @@
                 const box = document.createElement('div');
                 box.innerHTML = String(html ?? '');
                 box.querySelectorAll('.report-checkbox').forEach(b => b.remove()); // an empty box to tick by hand
-                return box.textContent.replace(/Â /g, ' ').trim();
+                return box.textContent.replace(/ /g, ' ').trim();
             };
             const out = { headers: [], rows: [] };
             for (const section of result.sections || []) {
@@ -5071,7 +5071,7 @@
         function downloadCsv(fileName, headers, rows) {
             const cell = value => '"' + String(value ?? '').replace(/"/g, '""') + '"';
             const csv = [headers, ...rows].map(row => row.map(cell).join(',')).join('\r\n');
-            const url = URL.createObjectURL(new Blob(['ï»¿' + csv], { type: 'text/csv;charset=utf-8' }));
+            const url = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv;charset=utf-8' }));
             const link = document.createElement('a');
             link.href = url;
             link.download = fileName.replace(/[\\/:*?"<>|]/g, '-') + '.csv';
@@ -5409,7 +5409,7 @@
                             <tr>
                                 <td><img class="bulk-photo-thumb" data-index="${i}" alt=""></td>
                                 <td>${escapeHtml(p.file.name)}</td>
-                                <td>${p.student ? escapeHtml(`${p.student.admNo} - ${fullName(p.student)}`) : 'â€”'}</td>
+                                <td>${p.student ? escapeHtml(`${p.student.admNo} - ${fullName(p.student)}`) : '—'}</td>
                                 <td>${p.problem ? `<span class="bulk-bad">&#10006; ${escapeHtml(p.problem)}</span>`
                                     : `<span class="bulk-ok">&#10004; Ready${p.student.photo ? ' (replaces the current photo)' : ''}</span>`}</td>
                             </tr>`).join('')}
@@ -5724,8 +5724,8 @@
         }
 
         // "Name (AdmNo)" in every student picker; inactive (deactivated, deferred or suspended) students are marked
-        // with a red âŒ in front of the name
-        const INACTIVE_MARK = 'âŒ ';
+        // with a red ❌ in front of the name
+        const INACTIVE_MARK = '❌ ';
         const plainStudentLabel = s => `${fullName(s)} (${s.admNo})`;
         const studentOptionLabel = s => (s.activeStudent === 'no' ? INACTIVE_MARK : '') + plainStudentLabel(s);
 
@@ -5751,7 +5751,7 @@
 
         // Matches what was typed against "Name (AdmNo)" suggestions, or a bare AdmNo
         function findStudent(students, typed) {
-            // The picked label may or may not carry the âŒ inactive mark
+            // The picked label may or may not carry the ❌ inactive mark
             typed = typed.replace(INACTIVE_MARK.trim(), '').trim().toLowerCase();
             return students.find(s => plainStudentLabel(s).toLowerCase() === typed)
                 || students.find(s => (s.admNo || '').toLowerCase() === typed);
@@ -6043,7 +6043,7 @@
                     <td>${isActiveStudent(s)
                         ? '<span class="badge active">Active</span>'
                         : '<span class="badge inactive">Inactive</span>'}</td>
-                    <td>${statusDay(s) ? formatDate(statusDay(s)) : 'â€”'}</td>
+                    <td>${statusDay(s) ? formatDate(statusDay(s)) : '—'}</td>
                     <td>${escapeHtml(isActiveStudent(s) ? '' : s.exitReason || '')}</td>
                     <td class="status-actions">${isActiveStudent(s)
                         ? `<button type="button" class="btn-small danger" onclick="setStudentActive('${s.id}', false)">Deactivate</button>`
@@ -6106,7 +6106,7 @@
             const updated = withStatusHistory({ ...student, ...changed, statusRecordedAt: new Date().toISOString() }, student, answer);
             await putOne('students', deactivatedStudent(updated, student));
             showToast(active
-                ? `${fullName(student)} reactivated. Press ðŸ”‘ Reset Password next to their name so they can log in to the Student Portal.`
+                ? `${fullName(student)} reactivated. Press 🔑 Reset Password next to their name so they can log in to the Student Portal.`
                 : `${fullName(student)} deactivated successfully.`);
             renderStatusList();
         }
@@ -6132,7 +6132,7 @@
                             <thead><tr><th>Date</th><th>Status</th><th>Reason / Note</th><th>Recorded By</th></tr></thead>
                             <tbody>${history.map(h => `
                                 <tr>
-                                    <td>${h.date ? formatDate(h.date) : 'â€”'}</td>
+                                    <td>${h.date ? formatDate(h.date) : '—'}</td>
                                     <td><span class="badge ${h.status === 'Inactive' ? 'inactive' : 'active'}">${escapeHtml(h.status)}</span></td>
                                     <td>${escapeHtml(h.reason || '')}</td>
                                     <td>${escapeHtml(h.by || '')}</td>
@@ -6846,7 +6846,7 @@
             if (!matches.length) return showToast(`No student matches "${value.trim()}".`, 'warning');
             await openStudentQueries(document.getElementById('menuStudentQueries'));
             if (matches.length === 1) return showStudentPortal(matches[0].id);
-            // Several students match: list only them, each with "â†’ view"
+            // Several students match: list only them, each with "→ view"
             queryStudents = matches;
             renderQueryTable();
             showToast(`${matches.length} students match "${value.trim()}". Press "view" to open one.`, 'warning');
