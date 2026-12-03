@@ -58,14 +58,14 @@
 
     const TABS = [
         {
-            key: 'feeTypes', title: 'Fee Types', store: 'fee_types', save: 'Save fee type',
+            key: 'feeTypes', title: 'Fee Types', store: 'fee_types', save: 'Save fee type', needFilter: 'appliesTo', needText: 'Choose the course in Applies To to see its fee types.',
             note: 'Define the fees the school charges and how each is billed. Payments uses them everywhere: the fee structure, billing (Optional, Charge once, Charge once every year, Continuing students only, Discount eligible are followed), notes and reports.',
             fields: [
                 // A drop-down of the VoteHeads, A-Z (owner's example, 2026-12-03)
                 { name: 'feeName', label: 'Fee Name', type: 'select', required: true,
                     options: () => [...new Set(rows('vote_heads').map(r => r.name).filter(Boolean))].sort((a, b) => a.localeCompare(b)) },
-                // also picks what the list shows (owner, 2026-12-03): a course = only that course's fee types; blank = all of them
-                { name: 'appliesTo', label: 'Applies To', type: 'select', options: () => state.courses, placeholder: '-- all courses --', filter: true },
+                // Fee types are per course (owner, 2026-12-03): required, and the list shows only the chosen course's fee types
+                { name: 'appliesTo', label: 'Applies To', type: 'select', options: () => state.courses, placeholder: '-- select course --', required: true, filter: true },
                 // Typed, with the names used before as suggestions
                 { name: 'incomeClass', label: 'Income Class', type: 'text', max: 100, upper: true, placeholder: 'DEFAULT',
                     list: () => [...new Set([...listItems('INCOME CLASS'), ...names('fee_types', 'incomeClass')])] },
@@ -501,7 +501,7 @@
         const filters = t.fields.filter(f => f.filter).map(f => [f, box(f.name).value]).filter(([, v]) => v);
         if (t.needFilter && !box(t.needFilter).value) {
             document.getElementById('fsCount').textContent = '';
-            document.getElementById('fsRows').innerHTML = `<tr class="empty-row"><td colspan="${t.columns.length + 1}">Choose the ${esc(t.needFilter)} to see its lists.</td></tr>`;
+            document.getElementById('fsRows').innerHTML = `<tr class="empty-row"><td colspan="${t.columns.length + 1}">${esc(t.needText || 'Choose the ' + t.needFilter + ' to see its lists.')}</td></tr>`;
             return;
         }
         const words = state.find.trim().toLowerCase().split(/\s+/).filter(Boolean);
