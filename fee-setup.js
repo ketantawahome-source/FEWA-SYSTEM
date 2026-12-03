@@ -538,6 +538,28 @@
         return record;
     }
 
+    /* A main votehead is also a Fee Type (owner, 2026-12-03: "added the two but still not appearing under Fee Types"):
+       with no Fee Type chosen, a Fee Type of the same name is made (or the one made from it earlier is renamed) and linked. */
+    async function feeTypeForVoteHead(v, old) {
+        if (v.parent) return;
+        const made = rows('fee_types').find(f => f.fromVoteHead === v.id);
+        if (v.feeType && !(made && old && same(v.feeType, made.feeName))) return;
+        let fee = rows('fee_types').find(f => same(f.feeName, v.name) && !f.appliesTo);
+        if (!fee && made) {
+            fee = { ...made, feeName: v.name, updatedAt: new Date().toISOString(), updatedBy: currentUser() || '' };
+            await fewaDB.put('fee_types', fee);
+            for (const [store, field] of TABS[0].uses.in) {
+                for (const r of rows(store).filter(x => x.id !== fee.id && x.id !== v.id && same(x[field], made.feeName))) await fewaDB.put(store, { ...r, [field]: v.name });
+            }
+        } else if (!fee) {
+            fee = { id: newId(), feeName: v.name, appliesTo: '', incomeClass: '', account: '', feeType: 'NORMAL FEES', priority: v.priority || 1,
+                consolidationType: '', status: v.status || 'ACTIVE', fromVoteHead: v.id, updatedAt: new Date().toISOString(), updatedBy: currentUser() || '' };
+            for (const f of TABS[0].fields.filter(f => f.type === 'check')) fee[f.name] = f.start ? 'Y' : 'N';
+            await fewaDB.put('fee_types', fee);
+        }
+        if (!same(v.feeType, fee.feeName)) await fewaDB.put('vote_heads', { ...v, feeType: fee.feeName });
+    }
+
     async function save() {
         if (!allowed('finance', 'setup')) return;
         const t = tab();
@@ -559,6 +581,7 @@
                     }
                 }
             }
+            if (t.key === 'voteHeads') await feeTypeForVoteHead(saved, old);
             showToast(`${t.label(saved)} saved.`);
             state.editing = null;
             const kept = t.fields.filter(f => f.filter || f.refill).map(f => [f.name, box(f.name).value]);
