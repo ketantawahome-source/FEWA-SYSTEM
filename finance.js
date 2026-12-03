@@ -15,7 +15,9 @@
     let METHOD_NAME = Object.fromEntries(METHODS);
     let NEEDS_REF = { MPESA: true, BANK: true, CASH: false, CHEQUE: true };
 
-    const state = { tab: 'dashboard', terms: [], courses: [], org: null, paymentDetails: null, student: null, statement: null,
+    // the tab chosen is kept for this browser tab, so a refresh comes back to it (not Balances: a module of its own)
+    const TAB_KEY = 'fewaPaymentsTab';
+    const state = { tab: (() => { try { const t = sessionStorage.getItem(TAB_KEY); return t && t !== 'balances' ? t : 'dashboard'; } catch { return 'dashboard'; } })(), terms: [], courses: [], org: null, paymentDetails: null, student: null, statement: null,
         term: '', register: [], balances: [], preview: null, ready: false, token: 0,
         // Receipt tab: Student or Prospect Receipting, the prospect chosen, deposit accounts, last receipts, dashboard dates
         payer: 'student', prospect: null, deposits: [], lastReceipts: [], dash: null };
@@ -109,6 +111,7 @@
         }
         if (tab && tab !== state.tab) state.gridSaved = '';   // the "Fee structure saved" box is for the save just made
         state.tab = tab || state.tab;
+        if (state.tab !== 'balances') try { sessionStorage.setItem(TAB_KEY, state.tab); } catch { }
         const mine = ++state.token; // a slow answer for a tab already left is dropped
         frame();
         const body = document.getElementById('finBody');

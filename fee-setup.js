@@ -32,7 +32,9 @@
     const isFamily = () => !!box('setupType') && /family/i.test(box('setupType').value);
     const isSurcharge = () => !!box('setupType') && /surcharge/i.test(box('setupType').value);
 
-    const state = { tab: 'feeTypes', data: {}, courses: [], schools: [], terms: [], batches: [], classes: [], years: [], shortCourses: new Map(), courseItems: [], students: [], editing: null, find: '' };
+    // the tab chosen is kept for this browser tab, so a refresh comes back to it (owner, 2026-12-03: after a refresh the VoteHeads seemed gone)
+    const TAB_KEY = 'fewaFeeSetupTab';
+    const state = { tab: (() => { try { return sessionStorage.getItem(TAB_KEY) || 'feeTypes'; } catch { return 'feeTypes'; } })(), data: {}, courses: [], schools: [], terms: [], batches: [], classes: [], years: [], shortCourses: new Map(), courseItems: [], students: [], editing: null, find: '' };
     // Settings > Batches of a school (all schools when none is chosen), newest first; short course batches are not offered
     const batchChoices = school => [...new Set(state.batches.filter(b => !school || !b.school || same(b.school, school)).map(b => b.name))];
     const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -846,7 +848,7 @@
 
     const newId = () => 'fs-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
-    window.feeSetupTab = key => { state.tab = key; state.editing = null; state.find = ''; ticksFor = null; draw(); };
+    window.feeSetupTab = key => { state.tab = key; try { sessionStorage.setItem(TAB_KEY, key); } catch { } state.editing = null; state.find = ''; ticksFor = null; draw(); };
     window.feeSetupSave = save;
     window.feeSetupMembersSave = saveMembers;
     window.feeSetupMembersView = viewMembers;
