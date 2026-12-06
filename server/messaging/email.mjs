@@ -264,11 +264,12 @@ export async function keepStudentLogin(record) {
         adminResetRequired: before.adminResetRequired ?? null, passwordSetAt: before.passwordSetAt ?? null };
 }
 /* What a staff member may change is checked here too, the same as can() in auth.js shows it on the screen:
-   administrators everything; a role never set up in Role Operations everything; otherwise the rights it was given. */
+   administrators everything; a role never set up in Role Operations only the "Access ..." (view) rights, until an
+   administrator decides what it may do; otherwise the rights it was given. */
 export async function staffCan(session, ...rights) {
     if (session.admin) return true;
     const { rows } = await pool.query(`SELECT rights FROM ${T('role_operations')} WHERE role = $1`, [session.account.jobTitle || '']);
-    if (!rows.length || !rows[0].rights) return true;
+    if (!rows.length || !rows[0].rights) return rights.some(right => right.endsWith('.view'));   // not set up: view only
     const saved = rows[0].rights;
     const assigned = Array.isArray(saved.assigned) ? saved.assigned
         : Object.entries(saved).flatMap(([part, ops]) => Array.isArray(ops) ? ops.map(op => `${part}.${op}`) : []);

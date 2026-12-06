@@ -108,6 +108,10 @@ const handleRequest = async (req, res) => {
         }
         await serveStatic(req, res, file);
     } catch (err) {
+        // Two students cannot have the same AdmNo (the unique index students_adm_no_unique)
+        if (err.code === '23505' && /adm_no/.test(err.constraint || '')) {
+            err = Object.assign(new Error('Another student already has this AdmNo. Every student must have a different AdmNo.'), { status: 409 });
+        }
         if (!err.status) {
             console.error(new Date().toLocaleString(), req.method, file, err);
             reportError(err, `${req.method} ${file}`);

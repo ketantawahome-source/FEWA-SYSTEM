@@ -96,7 +96,8 @@ const usernamePart = username => (username || '').split('@')[0].trim().toLowerCa
 /* ---------- Role Operations (rights) ----------
    Set in Settings > Access Management > Role Operations: for each role (job title), what it may do in
    each part of the system. Administrators always have every right; a role that has never been set up
-   keeps every right too, so nobody is locked out before their role is decided. Kept in the database
+   can only open and read (the "Access ..." rights) until an administrator deciddes what it may do.
+   Kept in the database
    with the accounts (read when the page opens, by db.js), so every page can check rights straight away. */
 const ROLE_OPERATIONS_KEY = 'fewaRoleOperations';
 
@@ -200,7 +201,7 @@ function can(part, operation) {
     if (!account) return false;
     if (account.role === ROLE_ADMIN) return true;
     const rights = roleRights(account.jobTitle);
-    if (!rights) return true;
+    if (!rights) return operation === 'view';  // a role not set up yet: view only (as on the server, staffCan)
     return roleHasRight(rights, `${part}.${operation}`);
 }
 

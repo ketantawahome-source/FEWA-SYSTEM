@@ -5,7 +5,8 @@
     "type": "module",
     "description": "FEWA Beauty & Fashion College system - web server and PostgreSQL storage",
     "scripts": {
-        "start": "node server.mjs"
+        "start": "node server.mjs",
+        "test": "node tests/run.mjs"
     },
     "engines": {
         "node": ">=20"

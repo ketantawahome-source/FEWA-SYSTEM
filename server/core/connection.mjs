@@ -1,10 +1,11 @@
 /* ---------- The database connection: started, set up, retried; the pool every module uses ---------- */
 import pg from 'pg';
 import { connectBackups } from '../../backups.mjs';
-import { columnCache, ensureDatabase, loadConfig, moveTablesOutOfPublic, rowFromRecord, tableColumns, tableDefinitions, takeOldLayoutRows, upsertRow } from './database.mjs';
+import { T, columnCache, ensureDatabase, loadConfig, moveTablesOutOfPublic, rowFromRecord, tableColumns, tableDefinitions, takeOldLayoutRows, upsertRow } from './database.mjs';
 import { startErrorMonitoring } from '../monitoring/sentry.mjs';
 import { moveSettingsIntoTables } from '../settings/settings.mjs';
 import { startMirror } from '../sync/mirror.mjs';
+import { warn } from 'node:console';
 
 export let pool = null;
 export let databaseError = null;
@@ -95,12 +96,37 @@ async function startDatabase() {
     pool = newPool;
     databaseError = null;
     console.log(`Connected to PostgreSQL: database "${config.database}" on ${config.host}:${config.port}.`);
+    await warnAboutSetup();
     if (firstConnection) {
         startMirror();
         connectBackups();
         startErrorMonitoring();
     }
 }
+
+/* Problems to correct in the data, told in the server window each time the system starts (nothing is changed):
+   students who share an AdmNo (so the rule "one AdmNo per student" could not be added), and staff whose job title has no
+   rights set up in Role Operations (they can only open and read until an administrator sets the role up). */
+async function warnAboutSetup() {
+    try {
+        const same = await pool.query(`SELECT lower(trim(adm_no)) AS adm_no, count(*)::int AS n FROM ${T('students')}
+            WHERE coalesce(trim(adm_no), '') <> '' GROUP BY 1 HAVING count(*) > 1 ORDER BY 1`);
+        if (same.rowCount) {
+            console.log(`*** ATTENTION: ${same.rowCount} AdmNo(s) are used by more than one student: ${same.rows.map(r => `${r.adm_no} (${r.n})`).join(', ')}.`);
+            console.log('*** Give each student a different AdmNo; the rule that stops repeats is added on the next start.');
+        }
+        const roles = await pool.query(`SELECT DISTINCT trim(s.job_title) AS role FROM ${T('staff')} s
+            WHERE coalesce(trim(s.job_title), '') <> '' AND coalesce(lower(s.role), '') <> 'administrator'
+              AND NOT EXISTS (SELECT 1 FROM ${T('role_operations')} r WHERE r.role = trim(s.job_title) AND r.rights IS NOT NULL)`);
+        if (roles.rowCount) {
+            console.log(`*** ATTENTION: these job titles have no rights set up and can only open and read: ${roles.rows.map(r => r.role).join(', ')}.`);
+            console.log('*** An administrator sets them in Settings > Access Management > Role Operations.');
+        }
+    } catch (err) {
+        console.log('(The setup check could not run: ' + err.message + ')');
+    }
+}
+
 // Keeps trying every 15 seconds until the database answers (e.g. no internet yet, or the Supabase project
 // was paused and is waking up); pages show the reason meanwhile
 const RETRY_SECONDS = 15;
