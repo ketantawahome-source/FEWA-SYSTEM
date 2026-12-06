@@ -81,6 +81,19 @@ CREATE TABLE IF NOT EXISTS students.students (
     extra                   jsonb NOT NULL DEFAULT '{}'::jsonb
 );
 CREATE INDEX IF NOT EXISTS students_adm_no ON students.students (adm_no);
+-- No two students may have the same AdmNo (capitals and spaces ignored). If the table already has repeats, the rule
+-- is not added yet: the server lists them when it starts, they are corrected, and the rule is added on the next start.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname = 'students' AND indexname = 'students_adm_no_unique') THEN
+        IF EXISTS (SELECT 1 FROM students.students WHERE coalesce(trim(adm_no), '') <> ''
+                   GROUP BY lower(trim(adm_no)) HAVING count(*) > 1) THEN
+            RAISE NOTICE 'students_adm_no_unique not added: some students share an AdmNo';
+        ELSE
+            CREATE UNIQUE INDEX students_adm_no_unique ON students.students (lower(trim(adm_no))) WHERE coalesce(trim(adm_no), '') <> '';
+        END IF;
+    END IF;
+END $$;
 CREATE INDEX IF NOT EXISTS students_admission_course ON students.students (admission_course);
 COMMENT ON TABLE students.students IS 'One row per student. Edit cells in pgAdmin; the system shows changes on the next page load.';
 COMMENT ON COLUMN students.students.active_student IS 'yes = active student, no = left / deferred / suspended';

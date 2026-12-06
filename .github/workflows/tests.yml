@@ -1,0 +1,45 @@
+# Runs the automatic checks (tests/) on every pull request and every push to main, on a throw-away PostgreSQL
+# database that exists only for the run. Nothing here touches the real school database. A red cross on a pull
+# request means a check failed: open the run to see which one before merging.
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.x'
+          cache: npm
+
+      - name: Install the packages
+        run: npm ci
+
+      - name: Run the checks
+        run: npm test
+        env:
+          TEST_DATABASE_URL: postgresql://postgres:test@localhost:5432/fewa_test?sslmode=disable
