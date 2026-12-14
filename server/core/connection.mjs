@@ -5,7 +5,6 @@ import { T, columnCache, ensureDatabase, loadConfig, moveTablesOutOfPublic, rowF
 import { startErrorMonitoring } from '../monitoring/sentry.mjs';
 import { moveSettingsIntoTables } from '../settings/settings.mjs';
 import { startMirror } from '../sync/mirror.mjs';
-import { warn } from 'node:console';
 
 export let pool = null;
 export let databaseError = null;

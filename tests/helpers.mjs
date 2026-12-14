@@ -36,5 +36,7 @@ export async function sql(text, params) {
 export async function finish() {
     console.log(`\n${pass} passed, ${fail} failed`);
     if (db) await db.end();
-    process.exit(fail ? 1 : 0);
+    // Let Node close its open connections by itself: process.exit() here crashed Node on Windows now and then
+    // ("Assertion failed: !(handle->flags & UV_HANDLE_CLOSING)") after every check had passed
+    process.exitCode = fail ? 1 : 0;
 }
